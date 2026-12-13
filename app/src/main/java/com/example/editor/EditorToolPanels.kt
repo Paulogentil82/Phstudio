@@ -57,6 +57,7 @@ import com.example.domain.model.ColorAdjustments
 import com.example.domain.model.LightAdjustments
 import com.example.domain.model.Preset
 import com.example.domain.model.PresetCategory
+import com.example.domain.model.PresetSourceType
 import com.example.ui.theme.NumericReadoutStyle
 
 @Composable
@@ -120,9 +121,17 @@ fun PresetsToolPanel(
     onRequestThumbnails: (List<Preset>) -> Unit,
     onCreateCustomPresetClick: () -> Unit
 ) {
-    var selectedCategory by remember { mutableStateOf<PresetCategory>(PresetCategory.NATURAL) }
-    val filtered = remember(uiState.presets, selectedCategory) {
-        uiState.presets.filter { it.category == selectedCategory }
+    var selectedFilter by remember { mutableStateOf("NATURAL") }
+    val filtered = remember(uiState.presets, selectedFilter) {
+        when (selectedFilter) {
+            "FAVORITES" -> uiState.presets.filter { it.isFavorite }
+            "XMP" -> uiState.presets.filter { it.sourceType == PresetSourceType.XMP_IMPORTED }
+            "CUSTOM" -> uiState.presets.filter { it.sourceType == PresetSourceType.CUSTOM }
+            else -> {
+                val cat = runCatching { PresetCategory.valueOf(selectedFilter) }.getOrNull()
+                if (cat != null) uiState.presets.filter { it.category == cat } else uiState.presets
+            }
+        }
     }
 
     LaunchedEffect(filtered) {
@@ -144,10 +153,31 @@ fun PresetsToolPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                items(PresetCategory.entries) { cat ->
+                item {
                     FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
+                        selected = selectedFilter == "FAVORITES",
+                        onClick = { selectedFilter = "FAVORITES" },
+                        label = { Text("Favoritas", style = MaterialTheme.typography.labelMedium) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = selectedFilter == "CUSTOM",
+                        onClick = { selectedFilter = "CUSTOM" },
+                        label = { Text("Personalizadas", style = MaterialTheme.typography.labelMedium) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = selectedFilter == "XMP",
+                        onClick = { selectedFilter = "XMP" },
+                        label = { Text("XMP", style = MaterialTheme.typography.labelMedium) }
+                    )
+                }
+                items(PresetCategory.entries.filter { it != PresetCategory.CUSTOM }) { cat ->
+                    FilterChip(
+                        selected = selectedFilter == cat.name,
+                        onClick = { selectedFilter = cat.name },
                         label = { Text(cat.labelPt, style = MaterialTheme.typography.labelMedium) }
                     )
                 }
@@ -218,6 +248,18 @@ fun PresetsToolPanel(
                                     style = NumericReadoutStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            if (preset.sourceType == PresetSourceType.XMP_IMPORTED) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(3.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(Color.Black.copy(alpha = 0.7f))
+                                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                                ) {
+                                    Text("XMP", style = MaterialTheme.typography.labelSmall, color = Color(0xFF38BDF8))
+                                }
                             }
                         }
                         Spacer(Modifier.height(4.dp))

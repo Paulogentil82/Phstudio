@@ -2,5 +2,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="camera_captures" path="captures/" />
     <cache-path name="shared_exports" path="exports/" />
+    <cache-path name="shared_luts" path="shared_luts/" />
+    <cache-path name="shared_packages" path="shared_packages/" />
     <files-path name="app_files" path="." />
 </paths>

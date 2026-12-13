@@ -387,6 +387,7 @@ data class AdjustmentSettings(
     val curves: ToneCurveSettings = ToneCurveSettings(),
     val hsl: HSLSettings = HSLSettings(),
     val colorGrading: ColorGradingSettings = ColorGradingSettings(),
+    val lut: LutSettings = LutSettings(),
     val effects: EffectsSettings = EffectsSettings(),
     val detail: DetailSettings = DetailSettings(),
     val crop: CropSettings = CropSettings(),
@@ -397,9 +398,9 @@ data class AdjustmentSettings(
 ) {
     fun isNeutral(): Boolean =
         light.isNeutral() && color.isNeutral() && curves.isNeutral() &&
-            hsl.isNeutral() && colorGrading.isNeutral() && effects.isNeutral() &&
-            detail.isNeutral() && crop.isNeutral() && geometry.isNeutral() &&
-            masks.isNeutral()
+            hsl.isNeutral() && colorGrading.isNeutral() && lut.isNeutral() &&
+            effects.isNeutral() && detail.isNeutral() && crop.isNeutral() &&
+            geometry.isNeutral() && masks.isNeutral()
 
     fun scaledForPreset(intensityPercent: Float): AdjustmentSettings {
         val factor = (intensityPercent / 100f).coerceIn(0f, 2f)
@@ -409,6 +410,7 @@ data class AdjustmentSettings(
             curves = curves.scaled(factor),
             hsl = hsl.scaled(factor),
             colorGrading = colorGrading.scaled(factor),
+            lut = lut.scaled(factor),
             effects = effects.scaled(factor),
             detail = detail.scaled(factor),
             presetIntensity = intensityPercent
@@ -424,6 +426,7 @@ data class AdjustmentSettings(
         curves = if (SyncCategory.CURVES in categories) source.curves else curves,
         hsl = if (SyncCategory.HSL in categories) source.hsl else hsl,
         colorGrading = if (SyncCategory.COLOR_GRADING in categories) source.colorGrading else colorGrading,
+        lut = if (SyncCategory.LUT in categories) source.lut else lut,
         effects = if (SyncCategory.EFFECTS in categories) source.effects else effects,
         detail = if (SyncCategory.DETAIL in categories) source.detail else detail,
         crop = if (SyncCategory.CROP_GEOMETRY in categories) source.crop else crop,

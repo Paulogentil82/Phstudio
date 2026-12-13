@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.ApplicationPreferences
 import com.example.domain.model.ExportFormat
+import com.example.domain.model.LutInterpolationMode
 import com.example.domain.model.PreviewQuality
 import com.example.domain.model.ResolutionPreset
 import com.example.domain.model.ThemeMode
@@ -33,6 +34,7 @@ class PreferencesRepository(private val context: Context) {
         val GPU_ACCEL = booleanPreferencesKey("gpu_accel")
         val HAPTICS = booleanPreferencesKey("haptics")
         val AUTO_SAVE = booleanPreferencesKey("auto_save")
+        val LUT_INTERPOLATION = stringPreferencesKey("lut_interpolation")
     }
 
     val preferences: Flow<ApplicationPreferences> = context.phStudioDataStore.data.map { prefs ->
@@ -50,7 +52,10 @@ class PreferencesRepository(private val context: Context) {
             stripGpsByDefault = prefs[Keys.STRIP_GPS] ?: true,
             gpuAccelerationEnabled = prefs[Keys.GPU_ACCEL] ?: true,
             hapticFeedbackEnabled = prefs[Keys.HAPTICS] ?: true,
-            autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true
+            autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: true,
+            defaultLutInterpolation = prefs[Keys.LUT_INTERPOLATION]
+                ?.let { runCatching { LutInterpolationMode.valueOf(it) }.getOrNull() }
+                ?: LutInterpolationMode.TETRAHEDRAL
         )
     }
 
@@ -92,6 +97,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun updateAutoSave(enabled: Boolean) {
         context.phStudioDataStore.edit { it[Keys.AUTO_SAVE] = enabled }
+    }
+
+    suspend fun updateDefaultLutInterpolation(mode: LutInterpolationMode) {
+        context.phStudioDataStore.edit { it[Keys.LUT_INTERPOLATION] = mode.name }
     }
 
     suspend fun resetAll() {

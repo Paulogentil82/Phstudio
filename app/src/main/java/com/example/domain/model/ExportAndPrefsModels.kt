@@ -91,5 +91,6 @@ data class ApplicationPreferences(
     val stripGpsByDefault: Boolean = true,
     val gpuAccelerationEnabled: Boolean = true,
     val hapticFeedbackEnabled: Boolean = true,
-    val autoSaveEnabled: Boolean = true
+    val autoSaveEnabled: Boolean = true,
+    val defaultLutInterpolation: LutInterpolationMode = LutInterpolationMode.TETRAHEDRAL
 )

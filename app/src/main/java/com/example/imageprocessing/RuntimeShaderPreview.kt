@@ -31,6 +31,7 @@ object RuntimeShaderPreview {
             settings.curves.isNeutral() &&
             settings.hsl.isNeutral() &&
             settings.colorGrading.isNeutral() &&
+            settings.lut.isNeutral() &&
             settings.effects.isNeutral() &&
             settings.detail.isNeutral() &&
             settings.masks.isNeutral() &&

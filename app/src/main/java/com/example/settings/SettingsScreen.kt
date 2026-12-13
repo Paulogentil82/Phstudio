@@ -50,6 +50,7 @@ import com.example.R
 import com.example.core.AppContainer
 import com.example.domain.model.ApplicationPreferences
 import com.example.domain.model.ExportFormat
+import com.example.domain.model.LutInterpolationMode
 import com.example.domain.model.PreviewQuality
 import com.example.domain.model.ResolutionPreset
 import com.example.domain.model.ThemeMode
@@ -160,6 +161,29 @@ fun SettingsScreen(
                         subtitle = "Salva projetos automaticamente em armazenamento local",
                         checked = prefs.autoSaveEnabled,
                         onCheckedChange = { scope.launch { container.preferencesRepository.updateAutoSave(it) } }
+                    )
+                }
+            }
+
+            item {
+                SettingsSection(title = stringResource(R.string.settings_color_management)) {
+                    Text(stringResource(R.string.settings_lut_interpolation), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LutInterpolationMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.defaultLutInterpolation == mode,
+                                onClick = { scope.launch { container.preferencesRepository.updateDefaultLutInterpolation(mode) } },
+                                label = { Text(mode.labelPt) },
+                                modifier = Modifier.testTag("lut_interp_chip_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Espaço de trabalho: sRGB float 32-bit. Perfis de LUT suportados: sRGB, Rec.709, Display P3, Adobe RGB e Linear RGB. Curvas Log de câmera, RAW/DNG e HDR 10-bit ainda não são suportados nesta versão.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

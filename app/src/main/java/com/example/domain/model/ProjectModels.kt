@@ -8,6 +8,7 @@ enum class SyncCategory(val labelPt: String) {
     CURVES("Curvas"),
     HSL("Mistura HSL"),
     COLOR_GRADING("Color Grading"),
+    LUT("LUT"),
     EFFECTS("Efeitos"),
     DETAIL("Detalhes"),
     CROP_GEOMETRY("Corte e Geometria")
@@ -92,6 +93,12 @@ enum class PresetCategory(val labelPt: String) {
     CUSTOM("Personalizadas")
 }
 
+enum class PresetSourceType(val labelPt: String) {
+    NATIVE("Nativa"),
+    CUSTOM("Personalizada"),
+    XMP_IMPORTED("XMP Importada")
+}
+
 @JsonClass(generateAdapter = true)
 data class Preset(
     val id: String,
@@ -102,6 +109,9 @@ data class Preset(
     val adjustments: AdjustmentSettings,
     val isBuiltIn: Boolean = true,
     val isFavorite: Boolean = false,
+    val sourceType: PresetSourceType = if (isBuiltIn) PresetSourceType.NATIVE else PresetSourceType.CUSTOM,
+    val contentHash: String? = null,
+    val createdAt: Long = 0L,
     val includedCategories: Set<SyncCategory> = setOf(
         SyncCategory.LIGHT,
         SyncCategory.COLOR,
@@ -120,4 +130,14 @@ data class PresetExportEnvelope(
     val version: Int = 1,
     val exportedAt: Long = System.currentTimeMillis(),
     val presets: List<Preset>
+)
+
+data class ImportHistoryRecord(
+    val id: String,
+    val itemType: String, // "LUT", "XMP", "PRESET_JSON", "PACKAGE"
+    val itemName: String,
+    val sourceSummary: String,
+    val status: String,
+    val details: String,
+    val importedAt: Long
 )

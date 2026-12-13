@@ -14,9 +14,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProjectAlbumCrossRef::class,
         ProjectVersionEntity::class,
         CustomPresetEntity::class,
-        FavoriteBuiltInPresetEntity::class
+        FavoriteBuiltInPresetEntity::class,
+        ImportedLutEntity::class,
+        FavoriteBuiltInLutEntity::class,
+        ImportHistoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PhStudioDatabase : RoomDatabase() {
@@ -24,6 +27,8 @@ abstract class PhStudioDatabase : RoomDatabase() {
     abstract fun albumDao(): AlbumDao
     abstract fun projectVersionDao(): ProjectVersionDao
     abstract fun presetDao(): PresetDao
+    abstract fun lutDao(): LutDao
+    abstract fun importHistoryDao(): ImportHistoryDao
 
     companion object {
         /**
@@ -41,6 +46,66 @@ abstract class PhStudioDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration from schema v2 -> v3 adding LUT catalog, XMP/custom source
+         * metadata on custom_presets, favorite built-in LUTs, and import history logging.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE custom_presets ADD COLUMN sourceType TEXT NOT NULL DEFAULT 'CUSTOM'"
+                )
+                db.execSQL(
+                    "ALTER TABLE custom_presets ADD COLUMN contentHash TEXT"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `imported_luts` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `categoryName` TEXT NOT NULL,
+                        `customCategoryName` TEXT,
+                        `description` TEXT NOT NULL,
+                        `lutType` TEXT NOT NULL,
+                        `size1D` INTEGER NOT NULL,
+                        `size3D` INTEGER NOT NULL,
+                        `domainMinJson` TEXT NOT NULL,
+                        `domainMaxJson` TEXT NOT NULL,
+                        `inputColorProfile` TEXT NOT NULL,
+                        `filePath` TEXT NOT NULL,
+                        `sha256` TEXT NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `warningsText` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `favorite_builtin_luts` (
+                        `lutId` TEXT NOT NULL,
+                        PRIMARY KEY(`lutId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `import_history` (
+                        `id` TEXT NOT NULL,
+                        `itemType` TEXT NOT NULL,
+                        `itemName` TEXT NOT NULL,
+                        `sourceSummary` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `details` TEXT NOT NULL,
+                        `importedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: PhStudioDatabase? = null
 
@@ -51,7 +116,7 @@ abstract class PhStudioDatabase : RoomDatabase() {
                     PhStudioDatabase::class.java,
                     "ph_studio_database.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

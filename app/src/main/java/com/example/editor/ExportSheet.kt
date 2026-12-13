@@ -377,23 +377,25 @@ fun ExportBottomSheet(
 
 @Composable
 fun CreateCustomPresetDialog(
+    hasActiveLut: Boolean = false,
     onSave: (name: String, description: String, categoryName: String?, categories: Set<SyncCategory>) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var categoryName by remember { mutableStateOf("") }
-    var selectedCategories by remember {
+    var selectedCategories by remember(hasActiveLut) {
         mutableStateOf(
-            setOf(
-                SyncCategory.LIGHT,
-                SyncCategory.COLOR,
-                SyncCategory.CURVES,
-                SyncCategory.HSL,
-                SyncCategory.COLOR_GRADING,
-                SyncCategory.EFFECTS,
-                SyncCategory.DETAIL
-            )
+            buildSet {
+                add(SyncCategory.LIGHT)
+                add(SyncCategory.COLOR)
+                add(SyncCategory.CURVES)
+                add(SyncCategory.HSL)
+                add(SyncCategory.COLOR_GRADING)
+                if (hasActiveLut) add(SyncCategory.LUT)
+                add(SyncCategory.EFFECTS)
+                add(SyncCategory.DETAIL)
+            }
         )
     }
 

@@ -9,9 +9,13 @@ import com.example.core.AppContainer
 import com.example.domain.model.AdjustmentSettings
 import com.example.domain.model.AspectRatioPreset
 import com.example.domain.model.BrushPoint
+import com.example.domain.model.ColorProfile
 import com.example.domain.model.EditHistory
 import com.example.domain.model.EditHistoryEntry
 import com.example.domain.model.ExportSettings
+import com.example.domain.model.LutDescriptor
+import com.example.domain.model.LutInterpolationMode
+import com.example.domain.model.LutSettings
 import com.example.domain.model.MaskLayer
 import com.example.domain.model.MaskType
 import com.example.domain.model.PhotoProject
@@ -43,6 +47,7 @@ import java.util.UUID
 enum class EditorToolCategory(val labelPt: String) {
     AUTO("Auto"),
     PRESETS("Predefinições"),
+    LUTS("LUTs"),
     LIGHT("Luz"),
     COLOR("Cor"),
     CURVES("Curvas"),
@@ -85,6 +90,9 @@ data class EditorUiState(
     val versions: List<ProjectVersion> = emptyList(),
     val presets: List<Preset> = emptyList(),
     val presetThumbnails: Map<String, Bitmap> = emptyMap(),
+    val luts: List<LutDescriptor> = emptyList(),
+    val lutThumbnails: Map<String, Bitmap> = emptyMap(),
+    val defaultLutInterpolation: LutInterpolationMode = LutInterpolationMode.TETRAHEDRAL,
     val selectedMaskId: String? = null,
     val showMaskOverlay: Boolean = true,
     val brushSize: Float = 0.08f,
@@ -114,8 +122,10 @@ class EditorViewModel(
     private var thumbPersistJob: Job? = null
     private var exportJob: Job? = null
     private var presetThumbJob: Job? = null
+    private var lutThumbJob: Job? = null
     private val presetThumbDispatcher = Dispatchers.Default.limitedParallelism(2)
     private val thumbCache = LinkedHashMap<String, Bitmap>(64, 0.75f, true)
+    private val lutThumbCache = LinkedHashMap<String, Bitmap>(48, 0.75f, true)
 
     private var pendingExportTarget: PendingExportTarget? = null
     private var pendingExportSettings: ExportSettings? = null
@@ -134,6 +144,11 @@ class EditorViewModel(
             }
         }
         viewModelScope.launch {
+            container.lutRepository.allLuts.collect { list ->
+                _uiState.update { it.copy(luts = list) }
+            }
+        }
+        viewModelScope.launch {
             container.projectRepository.observeVersions(projectId).collect { list ->
                 _uiState.update { it.copy(versions = list) }
             }
@@ -144,7 +159,8 @@ class EditorViewModel(
                 _uiState.update {
                     it.copy(
                         hapticFeedbackEnabled = prefs.hapticFeedbackEnabled,
-                        gpuAccelerationEnabled = prefs.gpuAccelerationEnabled
+                        gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
+                        defaultLutInterpolation = prefs.defaultLutInterpolation
                     )
                 }
                 if (prevGpu != prefs.gpuAccelerationEnabled && highResSourceBitmap != null) {
@@ -417,12 +433,87 @@ class EditorViewModel(
             curves = scaled.curves,
             hsl = scaled.hsl,
             colorGrading = scaled.colorGrading,
+            lut = if (basePreset.lut.lutId != null) scaled.lut else current.lut,
             effects = scaled.effects,
             detail = scaled.detail,
             presetIntensity = intensityPercent
         )
         _uiState.update { it.copy(adjustments = merged, basePresetAdjustments = basePreset) }
         triggerRender(merged, interactive = true)
+    }
+
+    fun applyLut(descriptor: LutDescriptor) {
+        val currentLut = _uiState.value.adjustments.lut
+        val nextLut = LutSettings(
+            lutId = descriptor.id,
+            intensity = if (currentLut.lutId == descriptor.id && currentLut.intensity > 0f) currentLut.intensity else 100f,
+            interpolation = _uiState.value.defaultLutInterpolation,
+            inputColorProfile = descriptor.inputColorProfile
+        )
+        commitAdjustment("LUT: ${descriptor.name}") { it.copy(lut = nextLut) }
+        if (!descriptor.inputColorProfile.isSupportedForProcessing) {
+            postToast("Aviso: este LUT foi marcado para curva ${descriptor.inputColorProfile.shortLabel} (não suportada).")
+        }
+    }
+
+    fun clearLut() {
+        if (_uiState.value.adjustments.lut.lutId == null) return
+        commitAdjustment("Remover LUT") { it.copy(lut = LutSettings()) }
+    }
+
+    fun updateLutIntensityInteractive(intensityPercent: Float) {
+        val clamped = intensityPercent.coerceIn(0f, 100f)
+        updateAdjustmentsInteractive { it.copy(lut = it.lut.copy(intensity = clamped)) }
+    }
+
+    fun setLutInterpolation(mode: LutInterpolationMode) {
+        commitAdjustment("Interpolação LUT: ${mode.labelPt}") {
+            it.copy(lut = it.lut.copy(interpolation = mode))
+        }
+    }
+
+    fun setLutInputColorProfile(profile: ColorProfile) {
+        commitAdjustment("Perfil LUT: ${profile.shortLabel}") {
+            it.copy(lut = it.lut.copy(inputColorProfile = profile))
+        }
+    }
+
+    fun requestLutThumbnails(luts: List<LutDescriptor>) {
+        val src = presetSourceBitmap ?: return
+        val missing = luts.filter { !lutThumbCache.containsKey(it.id) }.take(12)
+        if (missing.isEmpty()) return
+
+        lutThumbJob?.cancel()
+        lutThumbJob = viewModelScope.launch(presetThumbDispatcher) {
+            val newlyRendered = mutableMapOf<String, Bitmap>()
+            for (lut in missing) {
+                if (lutThumbCache.containsKey(lut.id)) continue
+                val previewSettings = AdjustmentSettings(
+                    lut = LutSettings(
+                        lutId = lut.id,
+                        intensity = 100f,
+                        interpolation = LutInterpolationMode.TRILINEAR,
+                        inputColorProfile = lut.inputColorProfile
+                    )
+                )
+                val rendered = container.engine.processBitmap(
+                    source = src,
+                    settings = previewSettings,
+                    applyCropAndGeometry = false
+                )
+                newlyRendered[lut.id] = rendered
+            }
+            if (newlyRendered.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    lutThumbCache.putAll(newlyRendered)
+                    while (lutThumbCache.size > 48) {
+                        val oldestKey = lutThumbCache.keys.firstOrNull() ?: break
+                        lutThumbCache.remove(oldestKey)
+                    }
+                    _uiState.update { it.copy(lutThumbnails = lutThumbCache.toMap()) }
+                }
+            }
+        }
     }
 
     fun requestPresetThumbnails(presets: List<Preset>) {
@@ -923,6 +1014,7 @@ class EditorViewModel(
         renderJob?.cancel()
         exportJob?.cancel()
         presetThumbJob?.cancel()
+        lutThumbJob?.cancel()
     }
 
     companion object {

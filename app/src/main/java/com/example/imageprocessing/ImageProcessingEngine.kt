@@ -7,6 +7,7 @@ import android.graphics.Paint
 import com.example.domain.model.AdjustmentSettings
 import com.example.domain.model.CropSettings
 import com.example.domain.model.GeometrySettings
+import com.example.lut.LutProcessingEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -30,7 +31,8 @@ import kotlin.math.sin
  */
 class ImageProcessingEngine(
     private val tileSize: Int = DEFAULT_TILE_SIZE,
-    private val tilePixelThreshold: Long = DEFAULT_TILE_PIXEL_THRESHOLD
+    private val tilePixelThreshold: Long = DEFAULT_TILE_PIXEL_THRESHOLD,
+    val lutEngine: LutProcessingEngine = LutProcessingEngine()
 ) {
 
     /**
@@ -106,6 +108,7 @@ class ImageProcessingEngine(
             !settings.curves.isNeutral() ||
             !settings.hsl.isNeutral() ||
             !settings.colorGrading.isNeutral() ||
+            !settings.lut.isNeutral() ||
             !settings.effects.isNeutral() ||
             !settings.detail.isNeutral() ||
             !settings.masks.isNeutral() ||
@@ -134,8 +137,11 @@ class ImageProcessingEngine(
             EffectsProcessor.computeRequiredHalo(settings.effects, settings.detail, fullW, fullH)
         } else 0
 
-        // Precompute LUTs & gains once for all tiles
+        // Precompute curve LUTs, gains, and resolve active photographic LUT once for all tiles
         val prepared = preparePerPixelParams(settings)
+        val activeLut = if (!settings.lut.isNeutral()) {
+            lutEngine.resolveLut(settings.lut.lutId)
+        } else null
 
         val cols = (fullW + step - 1) / step
         val rows = (fullH + step - 1) / step
@@ -196,6 +202,18 @@ class ImageProcessingEngine(
                         rgb = rgb,
                         scratchA = scratchA,
                         scratchB = scratchB
+                    )
+                }
+
+                // Stage 6.5: Photographic 1D / 3D LUT in 32-bit float precision
+                if (activeLut != null && !settings.lut.isNeutral()) {
+                    lutEngine.applyLutFloat(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        count = count,
+                        settings = settings.lut,
+                        preloadedLut = activeLut
                     )
                 }
 

@@ -83,10 +83,48 @@ data class CustomPresetEntity(
     val description: String,
     val presetJson: String,
     val isFavorite: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    val sourceType: String = "CUSTOM",
+    val contentHash: String? = null
 )
 
 @Entity(tableName = "favorite_builtin_presets")
 data class FavoriteBuiltInPresetEntity(
     @PrimaryKey val presetId: String
+)
+
+@Entity(tableName = "imported_luts")
+data class ImportedLutEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val categoryName: String,
+    val customCategoryName: String?,
+    val description: String,
+    val lutType: String,
+    val size1D: Int,
+    val size3D: Int,
+    val domainMinJson: String,
+    val domainMaxJson: String,
+    val inputColorProfile: String,
+    val filePath: String,
+    val sha256: String,
+    val isFavorite: Boolean,
+    val warningsText: String,
+    val createdAt: Long
+)
+
+@Entity(tableName = "favorite_builtin_luts")
+data class FavoriteBuiltInLutEntity(
+    @PrimaryKey val lutId: String
+)
+
+@Entity(tableName = "import_history")
+data class ImportHistoryEntity(
+    @PrimaryKey val id: String,
+    val itemType: String,
+    val itemName: String,
+    val sourceSummary: String,
+    val status: String,
+    val details: String,
+    val importedAt: Long
 )

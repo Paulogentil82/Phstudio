@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Tonality
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.DropdownMenu
@@ -355,6 +356,16 @@ fun EditorScreen(
                                 onRequestThumbnails = { editorViewModel.requestPresetThumbnails(it) },
                                 onCreateCustomPresetClick = { showCreatePresetDialog = true }
                             )
+                            EditorToolCategory.LUTS -> LutToolPanel(
+                                uiState = uiState,
+                                onApplyLut = { editorViewModel.applyLut(it) },
+                                onClearLut = { editorViewModel.clearLut() },
+                                onIntensityChange = { editorViewModel.updateLutIntensityInteractive(it) },
+                                onIntensityCommit = { editorViewModel.commitAdjustment("Intensidade do LUT") },
+                                onChangeInterpolation = { editorViewModel.setLutInterpolation(it) },
+                                onChangeInputProfile = { editorViewModel.setLutInputColorProfile(it) },
+                                onRequestThumbnails = { editorViewModel.requestLutThumbnails(it) }
+                            )
                             EditorToolCategory.LIGHT -> LightToolPanel(
                                 light = uiState.adjustments.light,
                                 hapticsEnabled = uiState.hapticFeedbackEnabled,
@@ -561,6 +572,7 @@ fun EditorScreen(
 
     if (showCreatePresetDialog) {
         CreateCustomPresetDialog(
+            hasActiveLut = !uiState.adjustments.lut.isNeutral(),
             onSave = { name, desc, cat, selectedCats ->
                 editorViewModel.saveCustomPreset(name, desc, cat, selectedCats)
                 showCreatePresetDialog = false
@@ -573,6 +585,7 @@ fun EditorScreen(
 private fun toolIcon(tool: EditorToolCategory): ImageVector = when (tool) {
     EditorToolCategory.AUTO -> Icons.Default.AutoAwesome
     EditorToolCategory.PRESETS -> Icons.Default.FilterVintage
+    EditorToolCategory.LUTS -> Icons.Default.Tonality
     EditorToolCategory.LIGHT -> Icons.Default.WbSunny
     EditorToolCategory.COLOR -> Icons.Default.ColorLens
     EditorToolCategory.CURVES -> Icons.Default.ShowChart

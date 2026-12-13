@@ -217,6 +217,22 @@
     <string name="settings_privacy_title">Privacidade 100% Offline</string>
     <string name="settings_privacy_desc">O PH Studio opera integralmente no seu dispositivo. Nenhuma foto, ajuste ou dado pessoal é enviado para servidores externos.</string>
 
+    <!-- PH Studio 1.2: LUTs, XMP, Packages & Color Management -->
+    <string name="tool_luts">LUTs</string>
+    <string name="presets_luts_hub_title">Predefinições e LUTs</string>
+    <string name="lut_intensity">Intensidade do LUT</string>
+    <string name="lut_none">Sem LUT</string>
+    <string name="lut_import_cube">Importar LUT (.cube)</string>
+    <string name="preset_import_xmp">Importar XMP (.xmp)</string>
+    <string name="package_import_zip">Importar Pacote (.zip)</string>
+    <string name="package_export_zip">Exportar Pacote (.zip)</string>
+    <string name="import_history_title">Histórico de importações</string>
+    <string name="settings_color_management">Gerenciamento de Cor e LUTs</string>
+    <string name="settings_lut_interpolation">Interpolação padrão de LUTs 3D</string>
+    <string name="xmp_report_title">Relatório de compatibilidade XMP</string>
+    <string name="xmp_import_confirm">Confirmar importação</string>
+    <string name="lut_info_title">Detalhes do LUT</string>
+
     <!-- Errors & Messages -->
     <string name="error_image_load">Não foi possível carregar a imagem. Verifique se o arquivo original ainda existe ou se o formato é suportado.</string>
     <string name="error_permission_camera">Permissão de câmera necessária para capturar fotografias.</string>

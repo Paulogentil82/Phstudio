@@ -3,12 +3,15 @@ package com.example.core
 import android.content.Context
 import com.example.data.database.PhStudioDatabase
 import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.LutRepository
 import com.example.data.repository.PresetRepository
 import com.example.data.repository.ProjectRepository
 import com.example.data.serialization.AdjustmentJsonSerializer
 import com.example.domain.model.AdjustmentSettings
 import com.example.export.ImageExporter
 import com.example.imageprocessing.ImageProcessingEngine
+import com.example.lut.LutProcessingEngine
+import com.example.presets.PresetPackageManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,7 +26,8 @@ class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val serializer = AdjustmentJsonSerializer()
-    val engine = ImageProcessingEngine()
+    val lutEngine = LutProcessingEngine()
+    val engine = ImageProcessingEngine(lutEngine = lutEngine)
     val database = PhStudioDatabase.getInstance(appContext)
     val preferencesRepository = PreferencesRepository(appContext)
     val projectRepository = ProjectRepository(
@@ -36,7 +40,20 @@ class AppContainer(context: Context) {
     )
     val presetRepository = PresetRepository(
         presetDao = database.presetDao(),
-        serializer = serializer
+        serializer = serializer,
+        importHistoryDao = database.importHistoryDao()
+    )
+    val lutRepository = LutRepository(
+        context = appContext,
+        lutDao = database.lutDao(),
+        importHistoryDao = database.importHistoryDao(),
+        lutEngine = lutEngine
+    )
+    val presetPackageManager = PresetPackageManager(
+        context = appContext,
+        serializer = serializer,
+        presetRepository = presetRepository,
+        lutRepository = lutRepository
     )
     val imageExporter = ImageExporter(appContext, engine)
 
