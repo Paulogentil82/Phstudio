@@ -33,6 +33,27 @@ interface PhotoProjectDao {
     @Query("UPDATE photo_projects SET adjustmentsJson = :json, modifiedAt = :modifiedAt, thumbnailPath = :thumbnailPath WHERE id = :id")
     suspend fun updateAdjustments(id: String, json: String, modifiedAt: Long, thumbnailPath: String?)
 
+    @Query(
+        """
+        UPDATE photo_projects
+        SET adjustmentsJson = :adjustmentsJson,
+            historyJson = :historyJson,
+            historyIndex = :historyIndex,
+            modifiedAt = :modifiedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun updateProjectStateAndHistory(
+        id: String,
+        adjustmentsJson: String,
+        historyJson: String,
+        historyIndex: Int,
+        modifiedAt: Long
+    )
+
+    @Query("UPDATE photo_projects SET thumbnailPath = :thumbnailPath WHERE id = :id")
+    suspend fun updateThumbnailPath(id: String, thumbnailPath: String?)
+
     @Query("DELETE FROM photo_projects WHERE id IN (:ids)")
     suspend fun deleteProjectsByIds(ids: List<String>)
 }

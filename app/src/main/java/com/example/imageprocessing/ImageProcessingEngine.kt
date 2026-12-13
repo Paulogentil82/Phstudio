@@ -14,105 +14,60 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
  * Deterministic, UI-independent digital image processing engine for PH Studio.
  *
- * Processing Pipeline:
- * 1. White Balance (chromatic adaptation gains)
- * 2. Exposure, Gamma, Brightness, Tonal Regions (Highlights/Shadows/Whites/Blacks), Contrast
- * 3. Tone Curves (Master RGB + R/G/B Fritsch-Carlson cubic spline LUTs)
- * 4. 8-Channel HSL Mixer
- * 5. Adaptive Vibrance, Saturation, and B&W conversion
- * 6. 4-Way Color Grading (Shadows/Midtones/Highlights/Global)
- * 7. Local Masks (Linear/Radial Gradient, Manual Brush, Luminance/Color Range)
- * 8. Photographic Effects (Texture, Clarity, Dehaze, Soft Glow, Matte, Vignette, Film Grain)
- * 9. Detail & Quality (Edge-preserving Noise Reduction & Unsharp Mask Sharpening)
- * 10. Geometric Transformations & Non-Destructive Crop
+ * Key architecture features:
+ * - Intermediate 32-bit float RGB channels across all pixel, mask, effect, and detail stages
+ *   to avoid 8-bit quantization banding between stages while preserving alpha transparency.
+ * - Seamless tile-based processing with spatial filter halo overlap for high-resolution photos
+ *   (12 MP, 24 MP, 50 MP, 108 MP+) to keep working buffer memory bounded and cancellable.
+ * - Resolution-aware spatial filter radii so preview and full-resolution export stay consistent.
  */
-class ImageProcessingEngine {
+class ImageProcessingEngine(
+    private val tileSize: Int = DEFAULT_TILE_SIZE,
+    private val tilePixelThreshold: Long = DEFAULT_TILE_PIXEL_THRESHOLD
+) {
 
     /**
      * Processes [source] according to [settings] on a background dispatcher, checking coroutine
-     * cancellation between pipeline stages. Always returns a new Bitmap and never mutates [source].
+     * cancellation between every tile. Always returns a new Bitmap and never mutates [source].
      */
     suspend fun processBitmap(
         source: Bitmap,
         settings: AdjustmentSettings,
         applyCropAndGeometry: Boolean = true,
-        overlayMaskId: String? = null
+        overlayMaskId: String? = null,
+        onProgress: ((Float) -> Unit)? = null
     ): Bitmap = withContext(Dispatchers.Default) {
         coroutineContext.ensureActive()
 
-        val working = if (source.config == Bitmap.Config.ARGB_8888) {
+        val hasPixelWork = hasPixelPipelineWork(settings, overlayMaskId)
+        val output = if (!hasPixelWork) {
             source.copy(Bitmap.Config.ARGB_8888, true)
         } else {
-            source.copy(Bitmap.Config.ARGB_8888, true)
-        }
-
-        val hasPixelWork = !settings.light.isNeutral() ||
-            !settings.color.isNeutral() ||
-            !settings.curves.isNeutral() ||
-            !settings.hsl.isNeutral() ||
-            !settings.colorGrading.isNeutral() ||
-            !settings.effects.isNeutral() ||
-            !settings.detail.isNeutral() ||
-            !settings.masks.isNeutral() ||
-            overlayMaskId != null
-
-        if (hasPixelWork) {
-            val w = working.width
-            val h = working.height
-            val pixels = IntArray(w * h)
-            working.getPixels(pixels, 0, w, 0, 0, w, h)
-
-            // Stages 1–6: Single-pass per-pixel color & tonal pipeline (cache-friendly, zero allocations)
-            val needsColorPass = !settings.light.isNeutral() ||
-                !settings.color.isNeutral() ||
-                !settings.curves.isNeutral() ||
-                !settings.hsl.isNeutral() ||
-                !settings.colorGrading.isNeutral()
-
-            if (needsColorPass) {
-                runPerPixelColorPipeline(pixels, settings)
-            }
-
-            coroutineContext.ensureActive()
-
-            // Stage 7: Local Mask Adjustments
-            if (!settings.masks.isNeutral() || overlayMaskId != null) {
-                MaskProcessor.applyMasks(pixels, w, h, settings.masks, overlayMaskId)
-            }
-
-            coroutineContext.ensureActive()
-
-            // Stage 8: Photographic Effects (Texture, Clarity, Dehaze, Vignette, Grain, Matte, Glow)
-            if (!settings.effects.isNeutral()) {
-                EffectsProcessor.applyEffects(pixels, w, h, settings.effects)
-            }
-
-            coroutineContext.ensureActive()
-
-            // Stage 9: Detail (Noise Reduction & Sharpening)
-            if (!settings.detail.isNeutral()) {
-                EffectsProcessor.applyDetail(pixels, w, h, settings.detail)
-            }
-
-            working.setPixels(pixels, 0, w, 0, 0, w, h)
+            processPixelsTiled(
+                source = source,
+                settings = settings,
+                overlayMaskId = overlayMaskId,
+                checkCancellation = { coroutineContext.ensureActive() },
+                onProgress = onProgress
+            )
         }
 
         coroutineContext.ensureActive()
 
-        // Stage 10: Geometry & Non-Destructive Crop
         if (applyCropAndGeometry && (!settings.crop.isNeutral() || !settings.geometry.isNeutral())) {
-            val transformed = applyGeometryAndCrop(working, settings.crop, settings.geometry)
-            if (transformed !== working) working.recycle()
+            val transformed = applyGeometryAndCrop(output, settings.crop, settings.geometry)
+            if (transformed !== output) output.recycle()
             return@withContext transformed
         }
 
-        working
+        output
     }
 
     /**
@@ -124,112 +79,313 @@ class ImageProcessingEngine {
         applyCropAndGeometry: Boolean = true,
         overlayMaskId: String? = null
     ): Bitmap {
-        val working = source.copy(Bitmap.Config.ARGB_8888, true)
-        val w = working.width
-        val h = working.height
-        val pixels = IntArray(w * h)
-        working.getPixels(pixels, 0, w, 0, 0, w, h)
+        val hasPixelWork = hasPixelPipelineWork(settings, overlayMaskId)
+        val output = if (!hasPixelWork) {
+            source.copy(Bitmap.Config.ARGB_8888, true)
+        } else {
+            processPixelsTiled(
+                source = source,
+                settings = settings,
+                overlayMaskId = overlayMaskId,
+                checkCancellation = {},
+                onProgress = null
+            )
+        }
 
-        val needsColorPass = !settings.light.isNeutral() ||
+        if (applyCropAndGeometry && (!settings.crop.isNeutral() || !settings.geometry.isNeutral())) {
+            val transformed = applyGeometryAndCrop(output, settings.crop, settings.geometry)
+            if (transformed !== output) output.recycle()
+            return transformed
+        }
+        return output
+    }
+
+    private fun hasPixelPipelineWork(settings: AdjustmentSettings, overlayMaskId: String?): Boolean =
+        !settings.light.isNeutral() ||
             !settings.color.isNeutral() ||
             !settings.curves.isNeutral() ||
             !settings.hsl.isNeutral() ||
-            !settings.colorGrading.isNeutral()
+            !settings.colorGrading.isNeutral() ||
+            !settings.effects.isNeutral() ||
+            !settings.detail.isNeutral() ||
+            !settings.masks.isNeutral() ||
+            overlayMaskId != null
 
-        if (needsColorPass) {
-            runPerPixelColorPipeline(pixels, settings)
-        }
-        if (!settings.masks.isNeutral() || overlayMaskId != null) {
-            MaskProcessor.applyMasks(pixels, w, h, settings.masks, overlayMaskId)
-        }
-        if (!settings.effects.isNeutral()) {
-            EffectsProcessor.applyEffects(pixels, w, h, settings.effects)
-        }
-        if (!settings.detail.isNeutral()) {
-            EffectsProcessor.applyDetail(pixels, w, h, settings.detail)
-        }
-        working.setPixels(pixels, 0, w, 0, 0, w, h)
+    /**
+     * Executes the complete float-precision pixel pipeline over either a single full-frame buffer
+     * (for small previews) or overlapping halo tiles (for large/high-res photos), reusing buffers
+     * across tiles to keep peak memory bounded.
+     */
+    private inline fun processPixelsTiled(
+        source: Bitmap,
+        settings: AdjustmentSettings,
+        overlayMaskId: String?,
+        checkCancellation: () -> Unit,
+        noinline onProgress: ((Float) -> Unit)?
+    ): Bitmap {
+        val fullW = source.width
+        val fullH = source.height
+        val dstBitmap = Bitmap.createBitmap(fullW, fullH, Bitmap.Config.ARGB_8888)
 
-        if (applyCropAndGeometry && (!settings.crop.isNeutral() || !settings.geometry.isNeutral())) {
-            val transformed = applyGeometryAndCrop(working, settings.crop, settings.geometry)
-            if (transformed !== working) working.recycle()
-            return transformed
+        val totalPixels = fullW.toLong() * fullH.toLong()
+        val useTiling = totalPixels > tilePixelThreshold
+        val step = if (useTiling) tileSize.coerceAtLeast(64) else max(fullW, fullH)
+        val halo = if (useTiling) {
+            EffectsProcessor.computeRequiredHalo(settings.effects, settings.detail, fullW, fullH)
+        } else 0
+
+        // Precompute LUTs & gains once for all tiles
+        val prepared = preparePerPixelParams(settings)
+
+        val cols = (fullW + step - 1) / step
+        val rows = (fullH + step - 1) / step
+        val totalTiles = max(1, cols * rows)
+        var completedTiles = 0
+
+        // Reusable tile working buffers sized to max possible tile+2*halo
+        val maxTileW = min(fullW, step + halo * 2)
+        val maxTileH = min(fullH, step + halo * 2)
+        val maxBufLen = maxTileW * maxTileH
+
+        val tilePixels = IntArray(maxBufLen)
+        val rBuf = FloatArray(maxBufLen)
+        val gBuf = FloatArray(maxBufLen)
+        val bBuf = FloatArray(maxBufLen)
+        val scratchTmp = FloatArray(maxBufLen)
+        val outRow = IntArray(min(fullW, step))
+
+        val rgb = FloatArray(3)
+        val scratchA = FloatArray(3)
+        val scratchB = FloatArray(3)
+
+        var y0 = 0
+        while (y0 < fullH) {
+            val innerH = min(step, fullH - y0)
+            val extY0 = max(0, y0 - halo)
+            val extY1 = min(fullH, y0 + innerH + halo)
+            val extH = extY1 - extY0
+
+            var x0 = 0
+            while (x0 < fullW) {
+                checkCancellation()
+                val innerW = min(step, fullW - x0)
+                val extX0 = max(0, x0 - halo)
+                val extX1 = min(fullW, x0 + innerW + halo)
+                val extW = extX1 - extX0
+                val count = extW * extH
+
+                source.getPixels(tilePixels, 0, extW, extX0, extY0, extW, extH)
+
+                // Unpack 8-bit sRGB to 32-bit float channels once
+                for (i in 0 until count) {
+                    val p = tilePixels[i]
+                    rBuf[i] = ((p shr 16) and 0xFF) / 255f
+                    gBuf[i] = ((p shr 8) and 0xFF) / 255f
+                    bBuf[i] = (p and 0xFF) / 255f
+                }
+
+                // Stages 1–6: Per-pixel color, light, curves, HSL, vibrance/sat, color grading
+                if (prepared.needsColorPass) {
+                    runPerPixelColorPipelineFloat(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        count = count,
+                        settings = settings,
+                        prepared = prepared,
+                        rgb = rgb,
+                        scratchA = scratchA,
+                        scratchB = scratchB
+                    )
+                }
+
+                // Stage 7: Local Masks (global normalized coordinates)
+                if (!settings.masks.isNeutral() || overlayMaskId != null) {
+                    MaskProcessor.applyMasksFloat(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileW = extW,
+                        tileH = extH,
+                        originX = extX0,
+                        originY = extY0,
+                        fullW = fullW,
+                        fullH = fullH,
+                        masks = settings.masks,
+                        overlayMaskId = overlayMaskId
+                    )
+                }
+
+                // Stage 8: Spatial & Photographic Effects
+                if (!settings.effects.isNeutral()) {
+                    EffectsProcessor.applyEffectsFloat(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileW = extW,
+                        tileH = extH,
+                        originX = extX0,
+                        originY = extY0,
+                        fullW = fullW,
+                        fullH = fullH,
+                        effects = settings.effects,
+                        scratchTmp = scratchTmp
+                    )
+                }
+
+                // Stage 9: Detail (Noise Reduction & Sharpening)
+                if (!settings.detail.isNeutral()) {
+                    EffectsProcessor.applyDetailFloat(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileW = extW,
+                        tileH = extH,
+                        fullW = fullW,
+                        fullH = fullH,
+                        detail = settings.detail,
+                        scratchTmp = scratchTmp
+                    )
+                }
+
+                // Pack interior non-halo pixels back to 8-bit ARGB preserving original alpha
+                val padLeft = x0 - extX0
+                val padTop = y0 - extY0
+                for (ry in 0 until innerH) {
+                    val srcRowOffset = (padTop + ry) * extW + padLeft
+                    for (rx in 0 until innerW) {
+                        val idx = srcRowOffset + rx
+                        val alpha = tilePixels[idx] and 0xFF000000.toInt()
+                        outRow[rx] = alpha or
+                            ((rBuf[idx] * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
+                            ((gBuf[idx] * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
+                            (bBuf[idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
+                    }
+                    dstBitmap.setPixels(outRow, 0, innerW, x0, y0 + ry, innerW, 1)
+                }
+
+                completedTiles++
+                onProgress?.invoke(completedTiles.toFloat() / totalTiles.toFloat())
+                x0 += step
+            }
+            y0 += step
         }
-        return working
+
+        return dstBitmap
     }
 
-    private fun runPerPixelColorPipeline(pixels: IntArray, settings: AdjustmentSettings) {
+    private class PreparedColorParams(
+        val needsColorPass: Boolean,
+        val hasWb: Boolean,
+        val wbGains: FloatArray,
+        val hasLight: Boolean,
+        val masterLut: FloatArray?,
+        val redLut: FloatArray?,
+        val greenLut: FloatArray?,
+        val blueLut: FloatArray?,
+        val hasHsl: Boolean,
+        val hasColorSat: Boolean,
+        val hasGrading: Boolean
+    )
+
+    private fun preparePerPixelParams(settings: AdjustmentSettings): PreparedColorParams {
         val hasWb = abs(settings.color.temperature) > 0.01f || abs(settings.color.tint) > 0.01f
         val wbGains = FloatArray(3) { 1f }
         if (hasWb) {
             ColorMath.computeWhiteBalanceGains(settings.color.temperature, settings.color.tint, wbGains)
         }
-
         val hasLight = !settings.light.isNeutral()
         val hasCurves = !settings.curves.isNeutral()
         val masterLut = if (hasCurves && !settings.curves.master.isNeutral()) ToneCurveMath.buildLut(settings.curves.master) else null
         val redLut = if (hasCurves && !settings.curves.red.isNeutral()) ToneCurveMath.buildLut(settings.curves.red) else null
         val greenLut = if (hasCurves && !settings.curves.green.isNeutral()) ToneCurveMath.buildLut(settings.curves.green) else null
         val blueLut = if (hasCurves && !settings.curves.blue.isNeutral()) ToneCurveMath.buildLut(settings.curves.blue) else null
-
         val hasHsl = !settings.hsl.isNeutral()
         val hasColorSat = abs(settings.color.vibrance) > 0.01f ||
             abs(settings.color.saturation) > 0.01f ||
             settings.color.isBlackAndWhite
         val hasGrading = !settings.colorGrading.isNeutral()
 
-        val rgb = FloatArray(3)
-        val scratchA = FloatArray(3)
-        val scratchB = FloatArray(3)
+        val needsColorPass = hasWb || hasLight || hasCurves || hasHsl || hasColorSat || hasGrading
+        return PreparedColorParams(
+            needsColorPass = needsColorPass,
+            hasWb = hasWb,
+            wbGains = wbGains,
+            hasLight = hasLight,
+            masterLut = masterLut,
+            redLut = redLut,
+            greenLut = greenLut,
+            blueLut = blueLut,
+            hasHsl = hasHsl,
+            hasColorSat = hasColorSat,
+            hasGrading = hasGrading
+        )
+    }
 
-        for (i in pixels.indices) {
-            val p = pixels[i]
-            val a = p and 0xFF000000.toInt()
-            rgb[0] = ((p shr 16) and 0xFF) / 255f
-            rgb[1] = ((p shr 8) and 0xFF) / 255f
-            rgb[2] = (p and 0xFF) / 255f
+    private fun evalLutSmooth(lut: FloatArray, v: Float): Float {
+        val scaled = v.coerceIn(0f, 1f) * 255f
+        val idx0 = scaled.toInt().coerceIn(0, 255)
+        val idx1 = (idx0 + 1).coerceAtMost(255)
+        val frac = scaled - idx0
+        return lut[idx0] + (lut[idx1] - lut[idx0]) * frac
+    }
 
-            // 1. White Balance
-            if (hasWb) {
+    private fun runPerPixelColorPipelineFloat(
+        rBuf: FloatArray,
+        gBuf: FloatArray,
+        bBuf: FloatArray,
+        count: Int,
+        settings: AdjustmentSettings,
+        prepared: PreparedColorParams,
+        rgb: FloatArray,
+        scratchA: FloatArray,
+        scratchB: FloatArray
+    ) {
+        val wbGains = prepared.wbGains
+        val masterLut = prepared.masterLut
+        val redLut = prepared.redLut
+        val greenLut = prepared.greenLut
+        val blueLut = prepared.blueLut
+
+        for (i in 0 until count) {
+            rgb[0] = rBuf[i]
+            rgb[1] = gBuf[i]
+            rgb[2] = bBuf[i]
+
+            if (prepared.hasWb) {
                 rgb[0] = (rgb[0] * wbGains[0]).coerceIn(0f, 1f)
                 rgb[1] = (rgb[1] * wbGains[1]).coerceIn(0f, 1f)
                 rgb[2] = (rgb[2] * wbGains[2]).coerceIn(0f, 1f)
             }
 
-            // 2. Light Adjustments
-            if (hasLight) {
+            if (prepared.hasLight) {
                 ColorMath.applyLightAdjustments(rgb, settings.light)
             }
 
-            // 3. Tone Curves (per-channel then master)
-            if (redLut != null) rgb[0] = redLut[(rgb[0] * 255f + 0.5f).toInt().coerceIn(0, 255)]
-            if (greenLut != null) rgb[1] = greenLut[(rgb[1] * 255f + 0.5f).toInt().coerceIn(0, 255)]
-            if (blueLut != null) rgb[2] = blueLut[(rgb[2] * 255f + 0.5f).toInt().coerceIn(0, 255)]
+            if (redLut != null) rgb[0] = evalLutSmooth(redLut, rgb[0])
+            if (greenLut != null) rgb[1] = evalLutSmooth(greenLut, rgb[1])
+            if (blueLut != null) rgb[2] = evalLutSmooth(blueLut, rgb[2])
             if (masterLut != null) {
-                rgb[0] = masterLut[(rgb[0] * 255f + 0.5f).toInt().coerceIn(0, 255)]
-                rgb[1] = masterLut[(rgb[1] * 255f + 0.5f).toInt().coerceIn(0, 255)]
-                rgb[2] = masterLut[(rgb[2] * 255f + 0.5f).toInt().coerceIn(0, 255)]
+                rgb[0] = evalLutSmooth(masterLut, rgb[0])
+                rgb[1] = evalLutSmooth(masterLut, rgb[1])
+                rgb[2] = evalLutSmooth(masterLut, rgb[2])
             }
 
-            // 4. 8-Channel HSL Mixer
-            if (hasHsl) {
+            if (prepared.hasHsl) {
                 ColorMath.applyHsl(rgb, settings.hsl, scratchA)
             }
 
-            // 5. Vibrance, Saturation & B&W
-            if (hasColorSat) {
+            if (prepared.hasColorSat) {
                 ColorMath.applyVibranceAndSaturation(rgb, settings.color)
             }
 
-            // 6. 4-Way Color Grading
-            if (hasGrading) {
+            if (prepared.hasGrading) {
                 ColorMath.applyColorGrading(rgb, settings.colorGrading, scratchB)
             }
 
-            pixels[i] = a or
-                ((rgb[0] * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
-                ((rgb[1] * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
-                (rgb[2] * 255f + 0.5f).toInt().coerceIn(0, 255)
+            rBuf[i] = rgb[0].coerceIn(0f, 1f)
+            gBuf[i] = rgb[1].coerceIn(0f, 1f)
+            bBuf[i] = rgb[2].coerceIn(0f, 1f)
         }
     }
 
@@ -240,7 +396,6 @@ class ImageProcessingEngine {
     ): Bitmap {
         var current = source
 
-        // 1. 90° Rotation & Flips
         if (crop.rotationDegrees != 0 || crop.flipHorizontal || crop.flipVertical) {
             val m = Matrix()
             if (crop.rotationDegrees != 0) m.postRotate(crop.rotationDegrees.toFloat())
@@ -253,7 +408,6 @@ class ImageProcessingEngine {
             current = next
         }
 
-        // 2. Fine Straighten (auto-zooms cleanly so corners never expose empty black triangles)
         if (abs(crop.straightenDegrees) > 0.05f) {
             val w = current.width.toFloat()
             val h = current.height.toFloat()
@@ -275,19 +429,13 @@ class ImageProcessingEngine {
             current = out
         }
 
-        // 3. Projective Perspective Correction (Horizontal & Vertical keystone)
         if (!geometry.isNeutral()) {
             val w = current.width.toFloat()
             val h = current.height.toFloat()
             val vShift = (geometry.verticalPerspective / 100f) * w * 0.16f
             val hShift = (geometry.horizontalPerspective / 100f) * h * 0.16f
 
-            val srcPoly = floatArrayOf(
-                0f, 0f,
-                w, 0f,
-                w, h,
-                0f, h
-            )
+            val srcPoly = floatArrayOf(0f, 0f, w, 0f, w, h, 0f, h)
             val dstPoly = floatArrayOf(
                 max(0f, vShift), max(0f, hShift),
                 w - max(0f, vShift), max(0f, -hShift),
@@ -296,7 +444,6 @@ class ImageProcessingEngine {
             )
             val m = Matrix()
             if (m.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)) {
-                // Slight zoom to hide perspective edges
                 val padScale = 1f + (abs(geometry.verticalPerspective) + abs(geometry.horizontalPerspective)) / 420f
                 m.postScale(padScale, padScale, w * 0.5f, h * 0.5f)
                 val out = Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888)
@@ -308,7 +455,6 @@ class ImageProcessingEngine {
             }
         }
 
-        // 4. Normalized Crop Rectangle
         val leftPx = (crop.left.coerceIn(0f, 0.95f) * current.width).roundToInt()
         val topPx = (crop.top.coerceIn(0f, 0.95f) * current.height).roundToInt()
         val rightPx = (crop.right.coerceIn(0.05f, 1f) * current.width).roundToInt()
@@ -324,5 +470,10 @@ class ImageProcessingEngine {
         }
 
         return current
+    }
+
+    companion object {
+        const val DEFAULT_TILE_SIZE = 1024
+        const val DEFAULT_TILE_PIXEL_THRESHOLD = 2_000_000L // > 2 MP switches automatically to seamless tiled mode
     }
 }

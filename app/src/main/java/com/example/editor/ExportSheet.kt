@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -75,6 +76,8 @@ fun ExportBottomSheet(
     onExportToGallery: (ExportSettings) -> Unit,
     onExportForShare: (ExportSettings, (Intent) -> Unit) -> Unit,
     onExportToCustomUri: (ExportSettings, android.net.Uri) -> Unit,
+    onApproveReducedResolution: () -> Unit,
+    onDismissInsufficientMemory: () -> Unit,
     onCancelExport: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -148,8 +151,8 @@ fun ExportBottomSheet(
             // Format
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.export_format), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExportFormat.entries.forEach { fmt ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ExportFormat.entries) { fmt ->
                         FilterChip(
                             selected = settings.format == fmt,
                             onClick = { settings = settings.copy(format = fmt) },
@@ -157,10 +160,21 @@ fun ExportBottomSheet(
                         )
                     }
                 }
+                Text(
+                    text = settings.format.metadataNotePt,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             // Quality
-            if (settings.format != ExportFormat.PNG) {
+            if (settings.format.isLossless) {
+                Text(
+                    text = "Compressão sem perdas (qualidade máxima preservada)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else {
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -180,8 +194,8 @@ fun ExportBottomSheet(
             // Resolution
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.export_resolution), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(ResolutionPreset.ORIGINAL, ResolutionPreset.PX_3840, ResolutionPreset.PX_2160).forEach { res ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf(ResolutionPreset.ORIGINAL, ResolutionPreset.PX_3840, ResolutionPreset.PX_2160)) { res ->
                         FilterChip(
                             selected = settings.resolutionPreset == res,
                             onClick = { settings = settings.copy(resolutionPreset = res) },
@@ -189,8 +203,8 @@ fun ExportBottomSheet(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(ResolutionPreset.PX_1440, ResolutionPreset.PX_1080, ResolutionPreset.CUSTOM).forEach { res ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf(ResolutionPreset.PX_1440, ResolutionPreset.PX_1080, ResolutionPreset.CUSTOM)) { res ->
                         FilterChip(
                             selected = settings.resolutionPreset == res,
                             onClick = { settings = settings.copy(resolutionPreset = res) },
@@ -209,20 +223,26 @@ fun ExportBottomSheet(
                     Slider(
                         value = settings.customMaxLongEdgePx.toFloat(),
                         onValueChange = { settings = settings.copy(customMaxLongEdgePx = it.toInt()) },
-                        valueRange = 512f..6000f
+                        valueRange = 512f..8000f
                     )
                 }
             }
 
-            // EXIF & GPS
+            // EXIF & GPS (only editable on formats supporting EXIF write)
+            val exifSupported = settings.format.supportsExifPreservation
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(stringResource(R.string.export_preserve_exif), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = stringResource(R.string.export_preserve_exif),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (exifSupported) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Switch(
-                    checked = settings.preserveExif,
+                    checked = settings.preserveExif && exifSupported,
+                    enabled = exifSupported,
                     onCheckedChange = { settings = settings.copy(preserveExif = it) }
                 )
             }
@@ -231,9 +251,14 @@ fun ExportBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(stringResource(R.string.export_strip_gps), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = stringResource(R.string.export_strip_gps),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (exifSupported && settings.preserveExif) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Switch(
                     checked = settings.stripGps,
+                    enabled = exifSupported && settings.preserveExif,
                     onCheckedChange = { settings = settings.copy(stripGps = it) }
                 )
             }
@@ -318,6 +343,35 @@ fun ExportBottomSheet(
                 }
             }
         }
+    }
+
+    exportState.insufficientMemoryError?.let { memErr ->
+        AlertDialog(
+            onDismissRequest = onDismissInsufficientMemory,
+            title = { Text("Memória insuficiente para resolução original") },
+            text = {
+                Text(
+                    "A fotografia original (${memErr.requestedWidth}×${memErr.requestedHeight} px) exige cerca de " +
+                        "${memErr.estimatedRequiredBytes / (1024 * 1024)} MB de RAM, acima dos " +
+                        "${memErr.availableHeapBytes / (1024 * 1024)} MB disponíveis no momento.\n\n" +
+                        "O PH Studio nunca reduz a resolução silenciosamente. Deseja autorizar a exportação " +
+                        "em resolução segura de até ${memErr.suggestedMaxEdge} px no lado maior?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onApproveReducedResolution,
+                    modifier = Modifier.testTag("export_approve_reduced_res_button")
+                ) {
+                    Text("Exportar em ${memErr.suggestedMaxEdge} px")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissInsufficientMemory) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 

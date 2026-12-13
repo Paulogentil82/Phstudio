@@ -27,6 +27,7 @@ data class PhotoProject(
     val id: String,
     val original: OriginalImageReference,
     val adjustments: AdjustmentSettings = AdjustmentSettings(),
+    val editHistory: EditHistory = EditHistory(),
     val isFavorite: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val modifiedAt: Long = System.currentTimeMillis(),
@@ -41,18 +42,32 @@ data class Album(
     val coverUri: String? = null
 )
 
+@JsonClass(generateAdapter = true)
 data class EditHistoryEntry(
     val label: String,
     val timestamp: Long = System.currentTimeMillis(),
     val adjustments: AdjustmentSettings
 )
 
+@JsonClass(generateAdapter = true)
 data class EditHistory(
     val entries: List<EditHistoryEntry> = emptyList(),
     val currentIndex: Int = -1
 ) {
     val canUndo: Boolean get() = currentIndex > 0
     val canRedo: Boolean get() = currentIndex in 0 until (entries.size - 1)
+
+    fun trimmed(maxEntries: Int = MAX_HISTORY_ENTRIES): EditHistory {
+        if (entries.size <= maxEntries) return this
+        val overflow = entries.size - maxEntries
+        val kept = entries.drop(overflow)
+        val newIdx = (currentIndex - overflow).coerceIn(0, kept.lastIndex)
+        return EditHistory(entries = kept, currentIndex = newIdx)
+    }
+
+    companion object {
+        const val MAX_HISTORY_ENTRIES = 35
+    }
 }
 
 data class ProjectVersion(

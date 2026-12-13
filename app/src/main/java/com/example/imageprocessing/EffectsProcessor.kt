@@ -6,17 +6,57 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
+import kotlin.math.roundToInt
 
 object EffectsProcessor {
 
     /**
-     * Separable O(N) sliding-window box blur on a single float channel (luminance or R/G/B).
+     * Computes resolution-aware scale factor relative to a 1080px reference short edge
+     * so previews and high-resolution exports share visually consistent spatial filter behavior.
      */
-    fun boxBlurChannel(src: FloatArray, width: Int, height: Int, radius: Int): FloatArray {
+    fun resolutionScale(fullW: Int, fullH: Int): Float =
+        (min(fullW, fullH) / 1080f).coerceIn(0.45f, 4.5f)
+
+    /**
+     * Computes the maximum spatial filter radius needed for halo overlap during tiled processing
+     * so tile boundaries never introduce visible seams.
+     */
+    fun computeRequiredHalo(
+        effects: EffectsSettings,
+        detail: DetailSettings,
+        fullW: Int,
+        fullH: Int
+    ): Int {
+        val scale = resolutionScale(fullW, fullH)
+        var halo = 0
+        if (abs(effects.texture) > 0.5f) halo = max(halo, max(1, (2.2f * scale).roundToInt()))
+        if (abs(effects.clarity) > 0.5f) halo = max(halo, max(3, (12f * scale).roundToInt()))
+        if (effects.softGlow > 0.5f) halo = max(halo, max(4, (14f * scale).roundToInt()))
+        if (abs(effects.dehaze) > 0.5f) halo = max(halo, max(4, (16f * scale).roundToInt()))
+        if (detail.luminanceNoiseReduction > 0.5f) halo = max(halo, max(1, (2f * scale).roundToInt()))
+        if (detail.colorNoiseReduction > 0.5f) halo = max(halo, max(2, (3f * scale).roundToInt()))
+        if (detail.sharpening > 0.5f) {
+            halo = max(halo, max(1, (detail.sharpeningRadius * scale).roundToInt().coerceIn(1, 10)))
+        }
+        return if (halo > 0) (halo + 2).coerceAtMost(64) else 0
+    }
+
+    /**
+     * Separable O(N) sliding-window box blur on a single float channel, reusing [tmp] and [dst]
+     * buffers when provided to minimize heap churn on large tiled images.
+     */
+    fun boxBlurChannel(
+        src: FloatArray,
+        width: Int,
+        height: Int,
+        radius: Int,
+        tmpOut: FloatArray? = null,
+        dstOut: FloatArray? = null
+    ): FloatArray {
         val r = radius.coerceAtLeast(1)
-        val tmp = FloatArray(width * height)
-        val dst = FloatArray(width * height)
+        val count = width * height
+        val tmp = if (tmpOut != null && tmpOut.size >= count) tmpOut else FloatArray(count)
+        val dst = if (dstOut != null && dstOut.size >= count) dstOut else FloatArray(count)
         val window = (2 * r + 1).toFloat()
 
         // Horizontal pass
@@ -53,42 +93,40 @@ object EffectsProcessor {
     }
 
     /**
-     * Applies spatial photographic effects: Texture, Clarity, Dehaze, Soft Glow, Vignette, Matte, and deterministic Film Grain.
+     * Applies spatial photographic effects directly on 32-bit float RGB buffers using global
+     * image coordinates for seamless tiled processing and preview/export parity.
      */
-    fun applyEffects(
-        pixels: IntArray,
-        width: Int,
-        height: Int,
-        effects: EffectsSettings
+    fun applyEffectsFloat(
+        rBuf: FloatArray,
+        gBuf: FloatArray,
+        bBuf: FloatArray,
+        tileW: Int,
+        tileH: Int,
+        originX: Int,
+        originY: Int,
+        fullW: Int,
+        fullH: Int,
+        effects: EffectsSettings,
+        scratchTmp: FloatArray? = null
     ) {
         if (effects.isNeutral()) return
-        val count = width * height
+        val count = tileW * tileH
+        val scale = resolutionScale(fullW, fullH)
 
-        // 1. Local frequency effects (Texture / Clarity / Soft Glow)
-        val needsSpatial = abs(effects.texture) > 0.5f ||
+        val needsLum = abs(effects.texture) > 0.5f ||
             abs(effects.clarity) > 0.5f ||
-            effects.softGlow > 0.5f ||
-            abs(effects.dehaze) > 0.5f
+            effects.softGlow > 0.5f
 
-        val lum = if (needsSpatial) FloatArray(count) else null
-        if (lum != null) {
-            for (i in 0 until count) {
-                val p = pixels[i]
-                lum[i] = ColorMath.luminance(
-                    ((p shr 16) and 0xFF) / 255f,
-                    ((p shr 8) and 0xFF) / 255f,
-                    (p and 0xFF) / 255f
-                )
-            }
-        }
+        val lum = if (needsLum) {
+            FloatArray(count) { i -> ColorMath.luminance(rBuf[i], gBuf[i], bBuf[i]) }
+        } else null
 
-        val scaleFactor = (min(width, height) / 720f).coerceIn(0.5f, 3.5f)
         val textureBlur = if (abs(effects.texture) > 0.5f && lum != null) {
-            boxBlurChannel(lum, width, height, max(1, (2f * scaleFactor).toInt()))
+            boxBlurChannel(lum, tileW, tileH, max(1, (2.2f * scale).roundToInt()).coerceAtMost(48), scratchTmp)
         } else null
 
         val clarityBlur = if (abs(effects.clarity) > 0.5f && lum != null) {
-            boxBlurChannel(lum, width, height, max(3, (12f * scaleFactor).toInt()))
+            boxBlurChannel(lum, tileW, tileH, max(3, (12f * scale).roundToInt()).coerceAtMost(56), scratchTmp)
         } else null
 
         val glowBlur = if (effects.softGlow > 0.5f && lum != null) {
@@ -96,23 +134,17 @@ object EffectsProcessor {
                 val l = lum[i]
                 if (l > 0.55f) (l - 0.55f) / 0.45f else 0f
             }
-            boxBlurChannel(brightMask, width, height, max(4, (14f * scaleFactor).toInt()))
+            boxBlurChannel(brightMask, tileW, tileH, max(4, (14f * scale).roundToInt()).coerceAtMost(56), scratchTmp)
         } else null
 
         val dehazeVeil = if (abs(effects.dehaze) > 0.5f) {
-            val minChannel = FloatArray(count) { i ->
-                val p = pixels[i]
-                min(
-                    ((p shr 16) and 0xFF) / 255f,
-                    min(((p shr 8) and 0xFF) / 255f, (p and 0xFF) / 255f)
-                )
-            }
-            boxBlurChannel(minChannel, width, height, max(4, (16f * scaleFactor).toInt()))
+            val minChannel = FloatArray(count) { i -> min(rBuf[i], min(gBuf[i], bBuf[i])) }
+            boxBlurChannel(minChannel, tileW, tileH, max(4, (16f * scale).roundToInt()).coerceAtMost(60), scratchTmp)
         } else null
 
         val texAmt = (effects.texture / 100f) * 0.65f
         val clarAmt = (effects.clarity / 100f) * 0.55f
-        val dehazeAmt = (effects.dehaze / 100f)
+        val dehazeAmt = effects.dehaze / 100f
         val glowAmt = (effects.softGlow / 100f) * 0.45f
         val matteAmt = (effects.matte / 100f) * 0.14f
 
@@ -126,42 +158,36 @@ object EffectsProcessor {
         val grainCell = max(1f, 0.75f + (effects.grainSize / 100f) * 2.5f)
         val grainRough = 0.4f + (effects.grainRoughness / 100f) * 0.6f
 
-        val invW = 1f / max(1, width - 1)
-        val invH = 1f / max(1, height - 1)
-        val aspect = width.toFloat() / max(1, height).toFloat()
+        val invFullW = 1f / max(1, fullW - 1)
+        val invFullH = 1f / max(1, fullH - 1)
+        val aspect = fullW.toFloat() / max(1, fullH).toFloat()
 
-        for (y in 0 until height) {
-            val ny = y * invH
+        for (ty in 0 until tileH) {
+            val ny = (originY + ty) * invFullH
             val dy = (ny - 0.5f) * 2f
-            val row = y * width
-            for (x in 0 until width) {
-                val i = row + x
-                val p = pixels[i]
-                val a = p and 0xFF000000.toInt()
-                var r = ((p shr 16) and 0xFF) / 255f
-                var g = ((p shr 8) and 0xFF) / 255f
-                var b = (p and 0xFF) / 255f
+            val row = ty * tileW
+            for (tx in 0 until tileW) {
+                val i = row + tx
+                var r = rBuf[i]
+                var g = gBuf[i]
+                var b = bBuf[i]
 
-                // Texture (fine local contrast)
                 if (textureBlur != null && lum != null) {
-                    val detail = lum[i] - textureBlur[i]
-                    val d = detail * texAmt
+                    val d = (lum[i] - textureBlur[i]) * texAmt
                     r = (r + d).coerceIn(0f, 1f)
                     g = (g + d).coerceIn(0f, 1f)
                     b = (b + d).coerceIn(0f, 1f)
                 }
 
-                // Clarity (midtone-weighted medium-scale local contrast)
                 if (clarityBlur != null && lum != null) {
                     val l = lum[i]
-                    val midWeight = 4f * l * (1f - l) // peaks at midtones (0.5)
+                    val midWeight = 4f * l * (1f - l)
                     val delta = (l - clarityBlur[i]) * clarAmt * midWeight
                     r = (r + delta).coerceIn(0f, 1f)
                     g = (g + delta).coerceIn(0f, 1f)
                     b = (b + delta).coerceIn(0f, 1f)
                 }
 
-                // Dehaze (dark-channel atmospheric veil transmission recovery)
                 if (dehazeVeil != null) {
                     val veil = dehazeVeil[i]
                     if (dehazeAmt > 0f) {
@@ -170,7 +196,6 @@ object EffectsProcessor {
                         r = ((r - airlight * (1f - t)) / t).coerceIn(0f, 1f)
                         g = ((g - airlight * (1f - t)) / t).coerceIn(0f, 1f)
                         b = ((b - airlight * (1f - t)) / t).coerceIn(0f, 1f)
-                        // Subtle saturation boost recovered by removing haze
                         val l = ColorMath.luminance(r, g, b)
                         val satBoost = 1f + dehazeAmt * 0.16f
                         r = (l + (r - l) * satBoost).coerceIn(0f, 1f)
@@ -184,7 +209,6 @@ object EffectsProcessor {
                     }
                 }
 
-                // Soft Glow (highlight bloom screen blend)
                 if (glowBlur != null) {
                     val bloom = glowBlur[i] * glowAmt
                     r = (1f - (1f - r) * (1f - bloom)).coerceIn(0f, 1f)
@@ -192,16 +216,14 @@ object EffectsProcessor {
                     b = (1f - (1f - b) * (1f - bloom)).coerceIn(0f, 1f)
                 }
 
-                // Matte (lifted black floor with smooth toe compression)
                 if (matteAmt > 0.001f) {
                     r = matteAmt + r * (1f - matteAmt * 0.92f)
                     g = matteAmt + g * (1f - matteAmt * 0.92f)
                     b = matteAmt + b * (1f - matteAmt * 0.92f)
                 }
 
-                // Vignette (elliptical/rounded distance falloff with highlight preservation)
                 if (abs(vigAmt) > 0.005f) {
-                    val nx = x * invW
+                    val nx = (originX + tx) * invFullW
                     val dx = (nx - 0.5f) * 2f
                     val rx = if (vigRound >= 0f) dx * (1f + (aspect - 1f) * vigRound * 0.5f) else dx
                     val dist = if (vigRound < 0f) {
@@ -229,12 +251,10 @@ object EffectsProcessor {
                     }
                 }
 
-                // Deterministic Film Grain (resolution-independent normalized coordinate hash)
                 if (grainAmt > 0.001f) {
-                    val nx = x * invW
-                    val nyNorm = y * invH
+                    val nx = (originX + tx) * invFullW
                     val gx = ((nx * 900f) / grainCell).toInt()
-                    val gy = ((nyNorm * 900f) / grainCell).toInt()
+                    val gy = ((ny * 900f) / grainCell).toInt()
                     val fine = deterministicHash(gx, gy)
                     val coarse = deterministicHash(gx shr 1, gy shr 1)
                     val noise = (fine * grainRough + coarse * (1f - grainRough)) * 2f - 1f
@@ -246,26 +266,31 @@ object EffectsProcessor {
                     b = (b + gDelta).coerceIn(0f, 1f)
                 }
 
-                pixels[i] = a or
-                    ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
-                    ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
-                    (b * 255f + 0.5f).toInt().coerceIn(0, 255)
+                rBuf[i] = r
+                gBuf[i] = g
+                bBuf[i] = b
             }
         }
     }
 
     /**
-     * Applies Noise Reduction (edge-preserving luminance + chroma smoothing) and
-     * Edge-Aware Unsharp Mask Sharpening.
+     * Applies resolution-aware edge-preserving Noise Reduction and Edge-Aware Unsharp Mask
+     * Sharpening directly on 32-bit float RGB buffers.
      */
-    fun applyDetail(
-        pixels: IntArray,
-        width: Int,
-        height: Int,
-        detail: DetailSettings
+    fun applyDetailFloat(
+        rBuf: FloatArray,
+        gBuf: FloatArray,
+        bBuf: FloatArray,
+        tileW: Int,
+        tileH: Int,
+        fullW: Int,
+        fullH: Int,
+        detail: DetailSettings,
+        scratchTmp: FloatArray? = null
     ) {
         if (detail.isNeutral()) return
-        val count = width * height
+        val count = tileW * tileH
+        val scale = resolutionScale(fullW, fullH)
 
         // 1. Luminance & Color Noise Reduction (YCbCr domain)
         if (detail.luminanceNoiseReduction > 0.5f || detail.colorNoiseReduction > 0.5f) {
@@ -274,35 +299,35 @@ object EffectsProcessor {
             val crChan = FloatArray(count)
 
             for (i in 0 until count) {
-                val p = pixels[i]
-                val r = ((p shr 16) and 0xFF) / 255f
-                val g = ((p shr 8) and 0xFF) / 255f
-                val b = (p and 0xFF) / 255f
+                val r = rBuf[i]
+                val g = gBuf[i]
+                val b = bBuf[i]
                 val yVal = 0.299f * r + 0.587f * g + 0.114f * b
                 yChan[i] = yVal
                 cbChan[i] = (b - yVal) * 0.564f
                 crChan[i] = (r - yVal) * 0.713f
             }
 
+            val yRadius = max(1, (2f * scale).roundToInt()).coerceAtMost(12)
+            val cRadius = max(2, (3f * scale).roundToInt()).coerceAtMost(16)
+
             val yBlur = if (detail.luminanceNoiseReduction > 0.5f) {
-                boxBlurChannel(yChan, width, height, 2)
+                boxBlurChannel(yChan, tileW, tileH, yRadius, scratchTmp)
             } else null
 
             val cbBlur = if (detail.colorNoiseReduction > 0.5f) {
-                boxBlurChannel(cbChan, width, height, 3)
+                boxBlurChannel(cbChan, tileW, tileH, cRadius, scratchTmp)
             } else null
 
             val crBlur = if (detail.colorNoiseReduction > 0.5f) {
-                boxBlurChannel(crChan, width, height, 3)
+                boxBlurChannel(crChan, tileW, tileH, cRadius, scratchTmp)
             } else null
 
             val lumStrength = (detail.luminanceNoiseReduction / 100f).coerceIn(0f, 1f)
             val colStrength = (detail.colorNoiseReduction / 100f).coerceIn(0f, 1f)
-            // Edge threshold protects real edges while smoothing flat noisy regions
             val edgeThreshold = 0.04f + lumStrength * 0.08f
 
             for (i in 0 until count) {
-                val a = pixels[i] and 0xFF000000.toInt()
                 var yOut = yChan[i]
                 if (yBlur != null) {
                     val diff = abs(yChan[i] - yBlur[i])
@@ -316,25 +341,17 @@ object EffectsProcessor {
                 val b = (yOut + cbOut / 0.564f).coerceIn(0f, 1f)
                 val g = ((yOut - 0.299f * r - 0.114f * b) / 0.587f).coerceIn(0f, 1f)
 
-                pixels[i] = a or
-                    ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
-                    ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
-                    (b * 255f + 0.5f).toInt().coerceIn(0, 255)
+                rBuf[i] = r
+                gBuf[i] = g
+                bBuf[i] = b
             }
         }
 
-        // 2. Edge-Aware Unsharp Mask Sharpening
+        // 2. Edge-Aware Unsharp Mask Sharpening (resolution-aware radius)
         if (detail.sharpening > 0.5f) {
-            val lum = FloatArray(count) { i ->
-                val p = pixels[i]
-                ColorMath.luminance(
-                    ((p shr 16) and 0xFF) / 255f,
-                    ((p shr 8) and 0xFF) / 255f,
-                    (p and 0xFF) / 255f
-                )
-            }
-            val radiusPx = detail.sharpeningRadius.toInt().coerceIn(1, 4)
-            val blurred = boxBlurChannel(lum, width, height, radiusPx)
+            val lum = FloatArray(count) { i -> ColorMath.luminance(rBuf[i], gBuf[i], bBuf[i]) }
+            val radiusPx = max(1, (detail.sharpeningRadius * scale).roundToInt()).coerceIn(1, 10)
+            val blurred = boxBlurChannel(lum, tileW, tileH, radiusPx, scratchTmp)
             val amount = (detail.sharpening / 100f) * (0.75f + (detail.detailEnhancement / 100f) * 0.75f)
             val maskThresh = (detail.sharpeningMasking / 100f) * 0.12f
 
@@ -345,17 +362,10 @@ object EffectsProcessor {
                 val edgeMask = if (maskThresh > 0.001f) {
                     ToneCurveMath.smoothstep(maskThresh, maskThresh + 0.06f, absDiff)
                 } else 1f
-                // Soft clamp sharpening delta to avoid halo artifacts
                 val delta = (diff * amount * edgeMask).coerceIn(-0.28f, 0.28f)
-                val p = pixels[i]
-                val a = p and 0xFF000000.toInt()
-                val r = (((p shr 16) and 0xFF) / 255f + delta).coerceIn(0f, 1f)
-                val g = (((p shr 8) and 0xFF) / 255f + delta).coerceIn(0f, 1f)
-                val b = ((p and 0xFF) / 255f + delta).coerceIn(0f, 1f)
-                pixels[i] = a or
-                    ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
-                    ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
-                    (b * 255f + 0.5f).toInt().coerceIn(0, 255)
+                rBuf[i] = (rBuf[i] + delta).coerceIn(0f, 1f)
+                gBuf[i] = (gBuf[i] + delta).coerceIn(0f, 1f)
+                bBuf[i] = (bBuf[i] + delta).coerceIn(0f, 1f)
             }
         }
     }

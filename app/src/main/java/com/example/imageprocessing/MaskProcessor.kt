@@ -11,19 +11,28 @@ import kotlin.math.max
 
 object MaskProcessor {
 
-    fun applyMasks(
-        pixels: IntArray,
-        width: Int,
-        height: Int,
+    /**
+     * Applies local masks directly on 32-bit float RGB buffers for zero intermediate 8-bit
+     * quantization loss and tile-consistent global normalized coordinates.
+     */
+    fun applyMasksFloat(
+        rBuf: FloatArray,
+        gBuf: FloatArray,
+        bBuf: FloatArray,
+        tileW: Int,
+        tileH: Int,
+        originX: Int,
+        originY: Int,
+        fullW: Int,
+        fullH: Int,
         masks: MaskSettings,
         overlayMaskId: String? = null
     ) {
         val activeLayers = masks.layers.filter { it.enabled && (!it.adjustments.isNeutral() || it.id == overlayMaskId) }
         if (activeLayers.isEmpty()) return
 
-        val invW = 1f / max(1, width - 1)
-        val invH = 1f / max(1, height - 1)
-        val rgbOrig = FloatArray(3)
+        val invFullW = 1f / max(1, fullW - 1)
+        val invFullH = 1f / max(1, fullH - 1)
         val rgbAdj = FloatArray(3)
         val wbGains = FloatArray(3)
         val hslScratch = FloatArray(3)
@@ -45,22 +54,19 @@ object MaskProcessor {
             )
             ColorMath.computeWhiteBalanceGains(adj.temperature, adj.tint, wbGains)
 
-            // Precompute linear gradient vector
             val dx = layer.endX - layer.startX
             val dy = layer.endY - layer.startY
             val lenSq = (dx * dx + dy * dy).coerceAtLeast(1e-4f)
 
-            for (y in 0 until height) {
-                val ny = y * invH
-                val row = y * width
-                for (x in 0 until width) {
-                    val nx = x * invW
-                    val idx = row + x
-                    val p = pixels[idx]
-                    val a = p and 0xFF000000.toInt()
-                    val r = ((p shr 16) and 0xFF) / 255f
-                    val g = ((p shr 8) and 0xFF) / 255f
-                    val b = (p and 0xFF) / 255f
+            for (ty in 0 until tileH) {
+                val ny = (originY + ty) * invFullH
+                val row = ty * tileW
+                for (tx in 0 until tileW) {
+                    val nx = (originX + tx) * invFullW
+                    val idx = row + tx
+                    val r = rBuf[idx]
+                    val g = gBuf[idx]
+                    val b = bBuf[idx]
 
                     var maskWeight = evaluateMaskWeight(layer, nx, ny, r, g, b, dx, dy, lenSq, hslScratch)
                     if (layer.inverted) maskWeight = 1f - maskWeight
@@ -98,10 +104,9 @@ object MaskProcessor {
                         outB = outB * (1f - tintAlpha) + 0.28f * tintAlpha
                     }
 
-                    pixels[idx] = a or
-                        ((outR * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
-                        ((outG * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
-                        (outB * 255f + 0.5f).toInt().coerceIn(0, 255)
+                    rBuf[idx] = outR.coerceIn(0f, 1f)
+                    gBuf[idx] = outG.coerceIn(0f, 1f)
+                    bBuf[idx] = outB.coerceIn(0f, 1f)
                 }
             }
         }

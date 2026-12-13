@@ -13,6 +13,8 @@ import com.example.data.database.ProjectVersionEntity
 import com.example.data.serialization.AdjustmentJsonSerializer
 import com.example.domain.model.AdjustmentSettings
 import com.example.domain.model.Album
+import com.example.domain.model.EditHistory
+import com.example.domain.model.EditHistoryEntry
 import com.example.domain.model.OriginalImageReference
 import com.example.domain.model.PhotoProject
 import com.example.domain.model.ProjectVersion
@@ -20,10 +22,12 @@ import com.example.domain.model.SyncCategory
 import com.example.imageprocessing.ImageDecoderUtil
 import com.example.imageprocessing.ImageProcessingEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -89,7 +93,12 @@ class ProjectRepository(
             val id = UUID.randomUUID().toString()
             val durableUri = ImageDecoderUtil.ensureDurableOriginalUri(context, uri, id)
             val meta = ImageDecoderUtil.queryMetadata(context, durableUri)
-            val thumbPath = generateThumbnailFile(id, durableUri, AdjustmentSettings())
+            val initialAdj = AdjustmentSettings()
+            val initialHistory = EditHistory(
+                entries = listOf(EditHistoryEntry(label = "Estado inicial", timestamp = now, adjustments = initialAdj)),
+                currentIndex = 0
+            )
+            val thumbPath = generateThumbnailFile(id, durableUri, initialAdj)
             val entity = PhotoProjectEntity(
                 id = id,
                 originalUri = durableUri.toString(),
@@ -98,16 +107,50 @@ class ProjectRepository(
                 width = meta.width,
                 height = meta.height,
                 fileSizeBytes = meta.fileSizeBytes,
-                adjustmentsJson = serializer.serializeAdjustments(AdjustmentSettings()),
+                adjustmentsJson = serializer.serializeAdjustments(initialAdj),
                 isFavorite = false,
                 createdAt = now,
                 modifiedAt = now,
-                thumbnailPath = thumbPath
+                thumbnailPath = thumbPath,
+                historyJson = serializer.serializeHistory(initialHistory),
+                historyIndex = 0
             )
             projectDao.upsertProject(entity)
             created.add(entity.toDomain())
         }
         created
+    }
+
+    /**
+     * Immediately persists adjustment settings and undo/redo editing history to Room without
+     * blocking on thumbnail rendering. Safe to invoke on every committed edit or lifecycle stop.
+     */
+    suspend fun saveProjectStateImmediate(
+        projectId: String,
+        adjustments: AdjustmentSettings,
+        history: com.example.domain.model.EditHistory
+    ) = withContext(Dispatchers.IO) {
+        val trimmed = history.trimmed()
+        projectDao.updateProjectStateAndHistory(
+            id = projectId,
+            adjustmentsJson = serializer.serializeAdjustments(adjustments),
+            historyJson = serializer.serializeHistory(trimmed),
+            historyIndex = trimmed.currentIndex,
+            modifiedAt = System.currentTimeMillis()
+        )
+    }
+
+    /**
+     * Regenerates the library thumbnail asynchronously in the background and updates Room.
+     */
+    suspend fun regenerateThumbnail(
+        projectId: String,
+        adjustments: AdjustmentSettings
+    ) = withContext(Dispatchers.IO) {
+        val entity = projectDao.getProjectById(projectId) ?: return@withContext
+        val thumbPath = generateThumbnailFile(projectId, Uri.parse(entity.originalUri), adjustments)
+            ?: return@withContext
+        projectDao.updateThumbnailPath(projectId, thumbPath)
     }
 
     suspend fun saveAdjustments(
@@ -154,8 +197,10 @@ class ProjectRepository(
      * Deletes editing projects ONLY. Never touches the user's original gallery photographs.
      */
     suspend fun deleteProjects(ids: List<String>) = withContext(Dispatchers.IO) {
+        val dir = thumbnailDir()
         for (id in ids) {
-            File(thumbnailDir(), "$id.jpg").delete()
+            dir.listFiles { f -> f.name == "$id.jpg" || f.name.startsWith("${id}_") }
+                ?.forEach { it.delete() }
         }
         projectDao.deleteProjectsByIds(ids)
     }
@@ -167,6 +212,7 @@ class ProjectRepository(
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ) = withContext(Dispatchers.IO) {
         projectIds.forEachIndexed { index, id ->
+            coroutineContext.ensureActive()
             val entity = projectDao.getProjectById(id)
             if (entity != null) {
                 val current = serializer.deserializeAdjustments(entity.adjustmentsJson)
@@ -265,20 +311,25 @@ class ProjectRepository(
         file.absolutePath
     }.getOrNull()
 
-    private fun PhotoProjectEntity.toDomain(): PhotoProject = PhotoProject(
-        id = id,
-        original = OriginalImageReference(
-            uriString = originalUri,
-            displayName = displayName,
-            mimeType = mimeType,
-            width = width,
-            height = height,
-            fileSizeBytes = fileSizeBytes
-        ),
-        adjustments = serializer.deserializeAdjustments(adjustmentsJson),
-        isFavorite = isFavorite,
-        createdAt = createdAt,
-        modifiedAt = modifiedAt,
-        thumbnailPath = thumbnailPath
-    )
+    private fun PhotoProjectEntity.toDomain(): PhotoProject {
+        val adj = serializer.deserializeAdjustments(adjustmentsJson)
+        val restoredHistory = serializer.deserializeHistory(historyJson, historyIndex, adj)
+        return PhotoProject(
+            id = id,
+            original = OriginalImageReference(
+                uriString = originalUri,
+                displayName = displayName,
+                mimeType = mimeType,
+                width = width,
+                height = height,
+                fileSizeBytes = fileSizeBytes
+            ),
+            adjustments = adj,
+            isFavorite = isFavorite,
+            createdAt = createdAt,
+            modifiedAt = modifiedAt,
+            thumbnailPath = thumbnailPath,
+            editHistory = restoredHistory
+        )
+    }
 }

@@ -358,21 +358,31 @@ object ColorMath {
         return temp to tint
     }
 
+    fun srgbToLinear(c: Float): Float {
+        val v = c.coerceIn(0f, 1f)
+        return if (v <= 0.04045f) v / 12.92f else ((v + 0.055f) / 1.055f).pow(2.4f)
+    }
+
+    fun linearToSrgb(c: Float): Float {
+        val v = c.coerceIn(0f, 1f)
+        return if (v <= 0.0031308f) v * 12.92f else (1.055f * v.pow(1f / 2.4f) - 0.055f)
+    }
+
     /**
-     * Applies exposure, gamma, brightness, contrast, highlights, shadows, whites, and blacks
-     * to a single RGB pixel [0..1] in-place.
+     * Applies exposure (in linear light), gamma, brightness, contrast, highlights, shadows,
+     * whites, and blacks to a single sRGB pixel [0..1] in-place.
      */
     fun applyLightAdjustments(rgb: FloatArray, light: LightAdjustments) {
         var r = rgb[0]
         var g = rgb[1]
         var b = rgb[2]
 
-        // 1. Exposure in EV with smooth highlight shoulder roll-off
+        // 1. Linear-light Exposure in EV with smooth highlight shoulder roll-off
         if (abs(light.exposure) > 0.001f) {
             val evMult = 2f.pow(light.exposure)
-            r = filmicScale(r * evMult)
-            g = filmicScale(g * evMult)
-            b = filmicScale(b * evMult)
+            r = linearToSrgb(filmicLinearScale(srgbToLinear(r) * evMult))
+            g = linearToSrgb(filmicLinearScale(srgbToLinear(g) * evMult))
+            b = linearToSrgb(filmicLinearScale(srgbToLinear(b) * evMult))
         }
 
         // 2. Gamma correction
@@ -420,7 +430,6 @@ object ColorMath {
                 val targetLum = (lum + deltaLum).coerceIn(0f, 1f)
                 if (lum > 1e-4f) {
                     val ratio = targetLum / lum
-                    // Blend multiplicative scaling with additive lift to keep color fidelity natural
                     val mulR = r * ratio
                     val mulG = g * ratio
                     val mulB = b * ratio
@@ -452,12 +461,12 @@ object ColorMath {
         rgb[2] = b.coerceIn(0f, 1f)
     }
 
-    private fun filmicScale(v: Float): Float {
+    private fun filmicLinearScale(v: Float): Float {
         if (v <= 0f) return 0f
-        if (v <= 0.85f) return v
-        // Soft shoulder roll-off above 0.85 to preserve highlight detail
-        val excess = v - 0.85f
-        return (0.85f + 0.15f * (excess / (excess + 0.15f))).coerceIn(0f, 1f)
+        if (v <= 0.72f) return v
+        // Soft shoulder roll-off in linear light above 0.72 to preserve highlight detail
+        val excess = v - 0.72f
+        return (0.72f + 0.28f * (excess / (excess + 0.28f))).coerceIn(0f, 1f)
     }
 
     private fun applySCurveContrast(v: Float, c: Float): Float {

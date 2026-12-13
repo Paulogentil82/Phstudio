@@ -13,6 +13,26 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+enum class DecodePolicy {
+    /** Allows adaptive subsampling for interactive UI previews when constrained by memory. */
+    ADAPTIVE_PREVIEW,
+    /** Strict original-resolution decoding: NEVER silently reduces resolution on low memory. */
+    STRICT_ORIGINAL
+}
+
+class InsufficientMemoryForDecodeException(
+    val requestedWidth: Int,
+    val requestedHeight: Int,
+    val suggestedMaxEdge: Int,
+    val estimatedRequiredBytes: Long,
+    val availableHeapBytes: Long
+) : RuntimeException(
+    "Memória insuficiente para processar a foto na resolução original (${requestedWidth}×${requestedHeight} px). " +
+        "Necessário ~${estimatedRequiredBytes / (1024 * 1024)} MB, disponível ~${availableHeapBytes / (1024 * 1024)} MB. " +
+        "Você pode autorizar a exportação em ${suggestedMaxEdge} px."
+)
 
 data class DecodedImageMeta(
     val displayName: String,
@@ -22,7 +42,61 @@ data class DecodedImageMeta(
     val fileSizeBytes: Long
 )
 
+data class MemoryEstimate(
+    val estimatedRequiredBytes: Long,
+    val availableHeapBytes: Long,
+    val isFeasible: Boolean,
+    val suggestedMaxEdge: Int
+)
+
 object ImageDecoderUtil {
+
+    private const val TILE_WORKING_OVERHEAD_BYTES = 28L * 1024L * 1024L
+
+    /**
+     * Estimates peak heap needed for source + tiled destination ARGB_8888 bitmaps + reusable tile buffers.
+     */
+    fun estimateExportMemory(
+        width: Int,
+        height: Int,
+        availableHeapBytes: Long = queryAvailableHeapBytes()
+    ): MemoryEstimate {
+        val pixels = width.toLong().coerceAtLeast(1L) * height.toLong().coerceAtLeast(1L)
+        // Source ARGB_8888 + destination ARGB_8888 + tiled float scratch overhead
+        val bitmapPairBytes = pixels * 4L * 2L
+        val required = bitmapPairBytes + TILE_WORKING_OVERHEAD_BYTES
+        // Leave 15% safety headroom so ART GC does not thrash
+        val safeBudget = (availableHeapBytes * 0.85).toLong().coerceAtLeast(32L * 1024L * 1024L)
+        val feasible = required <= safeBudget
+
+        val suggested = if (feasible) {
+            max(width, height)
+        } else {
+            val usableForBitmaps = (safeBudget - TILE_WORKING_OVERHEAD_BYTES).coerceAtLeast(8L * 1024L * 1024L)
+            val maxPixels = usableForBitmaps / 8L
+            val scale = sqrt(maxPixels.toDouble() / pixels.toDouble()).coerceIn(0.15, 0.95)
+            val rawEdge = (max(width, height) * scale).toInt()
+            // Snap to clean photographic long-edge preset
+            when {
+                rawEdge >= 3840 -> 3840
+                rawEdge >= 2160 -> 2160
+                rawEdge >= 1440 -> 1440
+                else -> rawEdge.coerceIn(1080, 3840)
+            }
+        }
+        return MemoryEstimate(
+            estimatedRequiredBytes = required,
+            availableHeapBytes = availableHeapBytes,
+            isFeasible = feasible,
+            suggestedMaxEdge = suggested
+        )
+    }
+
+    fun queryAvailableHeapBytes(): Long {
+        val rt = Runtime.getRuntime()
+        val used = rt.totalMemory() - rt.freeMemory()
+        return (rt.maxMemory() - used).coerceAtLeast(16L * 1024L * 1024L)
+    }
 
     fun queryMetadata(context: Context, uri: Uri): DecodedImageMeta {
         var name = "Foto_${System.currentTimeMillis()}.jpg"
@@ -71,19 +145,45 @@ object ImageDecoderUtil {
 
     /**
      * Decodes a URI into an sRGB ARGB_8888 Bitmap respecting EXIF orientation.
-     * If [maxLongEdge] is null, decodes at full original resolution (with OOM protection).
+     * Under [DecodePolicy.STRICT_ORIGINAL], NEVER silently downscales on low memory — throws
+     * [InsufficientMemoryForDecodeException] instead so the user must explicitly approve any resize.
      */
-    fun decodeBitmap(context: Context, uri: Uri, maxLongEdge: Int?): Bitmap? {
+    fun decodeBitmap(
+        context: Context,
+        uri: Uri,
+        maxLongEdge: Int?,
+        policy: DecodePolicy = DecodePolicy.ADAPTIVE_PREVIEW,
+        availableHeapOverride: Long? = null
+    ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         openStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val srcW = bounds.outWidth
         val srcH = bounds.outHeight
         if (srcW <= 0 || srcH <= 0) return null
 
+        val effectiveMaxEdge = if (policy == DecodePolicy.STRICT_ORIGINAL) null else maxLongEdge
+
+        if (policy == DecodePolicy.STRICT_ORIGINAL) {
+            val estimate = estimateExportMemory(
+                width = srcW,
+                height = srcH,
+                availableHeapBytes = availableHeapOverride ?: queryAvailableHeapBytes()
+            )
+            if (!estimate.isFeasible) {
+                throw InsufficientMemoryForDecodeException(
+                    requestedWidth = srcW,
+                    requestedHeight = srcH,
+                    suggestedMaxEdge = estimate.suggestedMaxEdge,
+                    estimatedRequiredBytes = estimate.estimatedRequiredBytes,
+                    availableHeapBytes = estimate.availableHeapBytes
+                )
+            }
+        }
+
         var sampleSize = 1
-        if (maxLongEdge != null && maxLongEdge > 0) {
+        if (effectiveMaxEdge != null && effectiveMaxEdge > 0) {
             val longEdge = max(srcW, srcH)
-            while (longEdge / (sampleSize * 2) >= maxLongEdge) {
+            while (longEdge / (sampleSize * 2) >= effectiveMaxEdge) {
                 sampleSize *= 2
             }
         }
@@ -99,17 +199,42 @@ object ImageDecoderUtil {
         val decoded = try {
             openStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         } catch (_: OutOfMemoryError) {
-            // Graceful fallback to half-size on constrained devices
+            if (policy == DecodePolicy.STRICT_ORIGINAL) {
+                val est = estimateExportMemory(srcW, srcH)
+                throw InsufficientMemoryForDecodeException(
+                    requestedWidth = srcW,
+                    requestedHeight = srcH,
+                    suggestedMaxEdge = est.suggestedMaxEdge,
+                    estimatedRequiredBytes = est.estimatedRequiredBytes,
+                    availableHeapBytes = est.availableHeapBytes
+                )
+            }
+            // Adaptive preview mode may safely step down sampling to keep editor responsive
             opts.inSampleSize = sampleSize * 2
             openStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         } ?: return null
 
-        val oriented = applyExifOrientation(decoded, readExifOrientation(context, uri))
+        val oriented = try {
+            applyExifOrientation(decoded, readExifOrientation(context, uri))
+        } catch (_: OutOfMemoryError) {
+            decoded.recycle()
+            if (policy == DecodePolicy.STRICT_ORIGINAL) {
+                val est = estimateExportMemory(srcW, srcH)
+                throw InsufficientMemoryForDecodeException(
+                    requestedWidth = srcW,
+                    requestedHeight = srcH,
+                    suggestedMaxEdge = est.suggestedMaxEdge,
+                    estimatedRequiredBytes = est.estimatedRequiredBytes,
+                    availableHeapBytes = est.availableHeapBytes
+                )
+            }
+            return null
+        }
 
-        if (maxLongEdge != null && maxLongEdge > 0) {
+        if (effectiveMaxEdge != null && effectiveMaxEdge > 0) {
             val curLong = max(oriented.width, oriented.height)
-            if (curLong > maxLongEdge) {
-                val scale = maxLongEdge.toFloat() / curLong.toFloat()
+            if (curLong > effectiveMaxEdge) {
+                val scale = effectiveMaxEdge.toFloat() / curLong.toFloat()
                 val newW = (oriented.width * scale).roundToInt().coerceAtLeast(1)
                 val newH = (oriented.height * scale).roundToInt().coerceAtLeast(1)
                 val scaled = Bitmap.createScaledBitmap(oriented, newW, newH, true)

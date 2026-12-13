@@ -12,10 +12,46 @@ enum class PreviewQuality(val labelPt: String, val maxLongEdgePx: Int) {
     HIGH("Alta (2048 px)", 2048)
 }
 
-enum class ExportFormat(val label: String, val mimeType: String, val extension: String) {
-    JPEG("JPEG", "image/jpeg", "jpg"),
-    PNG("PNG", "image/png", "png"),
-    WEBP("WebP", "image/webp", "webp")
+enum class ExportFormat(
+    val label: String,
+    val mimeType: String,
+    val extension: String,
+    val isLossless: Boolean,
+    val supportsExifPreservation: Boolean,
+    val metadataNotePt: String
+) {
+    JPEG(
+        label = "JPEG",
+        mimeType = "image/jpeg",
+        extension = "jpg",
+        isLossless = false,
+        supportsExifPreservation = true,
+        metadataNotePt = "Suporta preservação de metadados EXIF e remoção seletiva de GPS."
+    ),
+    PNG(
+        label = "PNG (Sem perdas)",
+        mimeType = "image/png",
+        extension = "png",
+        isLossless = true,
+        supportsExifPreservation = false,
+        metadataNotePt = "Exportação sem perdas em sRGB; metadados EXIF/GPS não são gravados neste formato."
+    ),
+    WEBP(
+        label = "WebP",
+        mimeType = "image/webp",
+        extension = "webp",
+        isLossless = false,
+        supportsExifPreservation = false,
+        metadataNotePt = "Compressão eficiente com perdas; metadados EXIF/GPS não são gravados pelo codificador Android."
+    ),
+    WEBP_LOSSLESS(
+        label = "WebP Sem Perdas",
+        mimeType = "image/webp",
+        extension = "webp",
+        isLossless = true,
+        supportsExifPreservation = false,
+        metadataNotePt = "WebP sem perdas (API 30+); metadados EXIF/GPS não são gravados pelo codificador Android."
+    )
 }
 
 enum class ResolutionPreset(val labelPt: String, val maxLongEdgePx: Int?) {

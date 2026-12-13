@@ -103,8 +103,9 @@ class ExampleRobolectricTest {
         )
         val bRed = Color.red(brighter.getPixel(8, 8))
         val dRed = Color.red(darker.getPixel(8, 8))
-        assertTrue("Expected +1 EV ($bRed) > 100", bRed > 150)
-        assertTrue("Expected -1 EV ($dRed) < 100", dRed < 65)
+        // Physically accurate linear-light sRGB: 100/255 -> +1 EV ≈ 138, -1 EV ≈ 72
+        assertTrue("Expected linear-light +1 EV ($bRed) in 130..146", bRed in 130..146)
+        assertTrue("Expected linear-light -1 EV ($dRed) in 64..78", dRed in 64..78)
     }
 
     @Test

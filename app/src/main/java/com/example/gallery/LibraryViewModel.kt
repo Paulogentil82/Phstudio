@@ -16,6 +16,7 @@ import com.example.domain.model.Preset
 import com.example.domain.model.SyncCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -327,6 +328,7 @@ class LibraryViewModel(
             var exportedCount = 0
             try {
                 ids.forEachIndexed { idx, id ->
+                    coroutineContext.ensureActive()
                     val proj = container.projectRepository.getProject(id)
                     if (proj != null) {
                         val result = container.imageExporter.exportToGallery(

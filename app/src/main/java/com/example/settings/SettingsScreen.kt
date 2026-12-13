@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -140,9 +142,9 @@ fun SettingsScreen(
                     SettingSwitchRow(
                         title = stringResource(R.string.settings_gpu_accel),
                         subtitle = if (RuntimeShaderPreview.isSupported()) {
-                            "RuntimeShader (AGSL) disponível neste dispositivo"
+                            "RuntimeShader (AGSL) ativo em ajustes de Luz e Cor; fallback automático para CPU em etapas avançadas"
                         } else {
-                            "Modo CPU determinístico ativo (Android < 13)"
+                            "Modo CPU determinístico ativo (Android < 13 ou fallback de shader)"
                         },
                         checked = prefs.gpuAccelerationEnabled,
                         onCheckedChange = { scope.launch { container.preferencesRepository.updateGpuAcceleration(it) } }
@@ -166,8 +168,8 @@ fun SettingsScreen(
                 SettingsSection(title = stringResource(R.string.settings_export_defaults)) {
                     Text(stringResource(R.string.export_format), style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ExportFormat.entries.forEach { fmt ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ExportFormat.entries) { fmt ->
                             FilterChip(
                                 selected = prefs.defaultExportFormat == fmt,
                                 onClick = { scope.launch { container.preferencesRepository.updateDefaultExportFormat(fmt) } },
@@ -175,29 +177,46 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(stringResource(R.string.export_quality), style = MaterialTheme.typography.labelLarge)
-                        Text("${prefs.defaultExportQuality}%", style = NumericReadoutStyle, color = MaterialTheme.colorScheme.primary)
-                    }
-                    Slider(
-                        value = prefs.defaultExportQuality.toFloat(),
-                        onValueChange = { scope.launch { container.preferencesRepository.updateDefaultExportQuality(it.toInt()) } },
-                        valueRange = 50f..100f
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = prefs.defaultExportFormat.metadataNotePt,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(10.dp))
+                    if (prefs.defaultExportFormat.isLossless) {
+                        Text(
+                            text = "Qualidade: Sem perdas (compressão lossless)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(stringResource(R.string.export_quality), style = MaterialTheme.typography.labelLarge)
+                            Text("${prefs.defaultExportQuality}%", style = NumericReadoutStyle, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Slider(
+                            value = prefs.defaultExportQuality.toFloat(),
+                            onValueChange = { scope.launch { container.preferencesRepository.updateDefaultExportQuality(it.toInt()) } },
+                            valueRange = 50f..100f
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(stringResource(R.string.export_resolution), style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            ResolutionPreset.ORIGINAL,
-                            ResolutionPreset.PX_2160,
-                            ResolutionPreset.PX_1440,
-                            ResolutionPreset.PX_1080
-                        ).forEach { res ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(
+                            listOf(
+                                ResolutionPreset.ORIGINAL,
+                                ResolutionPreset.PX_3840,
+                                ResolutionPreset.PX_2160,
+                                ResolutionPreset.PX_1440,
+                                ResolutionPreset.PX_1080
+                            )
+                        ) { res ->
                             FilterChip(
                                 selected = prefs.defaultExportResolution == res,
                                 onClick = { scope.launch { container.preferencesRepository.updateDefaultExportResolution(res) } },
@@ -210,13 +229,13 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     SettingSwitchRow(
                         title = stringResource(R.string.export_preserve_exif),
-                        subtitle = "Mantém câmera, lente, abertura e ISO em arquivos JPEG",
+                        subtitle = "Mantém câmera, lente, abertura e ISO em arquivos JPEG (outros formatos não gravam EXIF nesta versão)",
                         checked = prefs.preserveExifByDefault,
                         onCheckedChange = { scope.launch { container.preferencesRepository.updatePreserveExif(it) } }
                     )
                     SettingSwitchRow(
                         title = stringResource(R.string.export_strip_gps),
-                        subtitle = "Remove coordenadas geográficas ao exportar",
+                        subtitle = "Remove coordenadas geográficas ao exportar JPEG com EXIF",
                         checked = prefs.stripGpsByDefault,
                         onCheckedChange = { scope.launch { container.preferencesRepository.updateStripGps(it) } }
                     )

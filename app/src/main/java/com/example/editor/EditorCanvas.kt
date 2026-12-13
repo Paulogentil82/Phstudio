@@ -1,6 +1,7 @@
 package com.example.editor
 
 import android.graphics.Bitmap
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,7 +11,6 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +18,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.CropSettings
 import com.example.domain.model.MaskType
+import com.example.imageprocessing.RuntimeShaderPreview
 import com.example.ui.theme.NumericReadoutStyle
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -58,6 +61,7 @@ fun EditorCanvas(
     onCommitCrop: () -> Unit,
     onBrushStroke: (Float, Float) -> Unit,
     onBrushCommit: () -> Unit,
+    onGpuFallback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -78,10 +82,28 @@ fun EditorCanvas(
         val boxW = constraints.maxWidth.toFloat()
         val boxH = constraints.maxHeight.toFloat()
 
-        val displayBmp = if (uiState.isHoldingOriginal) {
-            uiState.originalBitmap
-        } else {
-            uiState.processedBitmap ?: uiState.originalBitmap
+        val activeGpuEffect = if (
+            uiState.isGpuPreviewActive &&
+            !uiState.isHoldingOriginal &&
+            !uiState.isSplitCompare &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            remember(uiState.adjustments) {
+                RuntimeShaderPreview.createPreviewEffect(uiState.adjustments)?.asComposeRenderEffect()
+            }
+        } else null
+
+        // Automatically recover on CPU if RuntimeShader creation fails at runtime
+        LaunchedEffect(uiState.isGpuPreviewActive, activeGpuEffect, uiState.isHoldingOriginal, uiState.isSplitCompare) {
+            if (uiState.isGpuPreviewActive && !uiState.isHoldingOriginal && !uiState.isSplitCompare && activeGpuEffect == null) {
+                onGpuFallback()
+            }
+        }
+
+        val displayBmp = when {
+            uiState.isHoldingOriginal -> uiState.originalBitmap
+            activeGpuEffect != null -> uiState.originalBitmap
+            else -> uiState.processedBitmap ?: uiState.originalBitmap
         }
 
         if (displayBmp == null) {
@@ -171,11 +193,7 @@ fun EditorCanvas(
                             }
                         },
                         onPress = {
-                            val job = kotlinx.coroutines.coroutineScope {
-                                onSetHoldingOriginal(false)
-                                val released = tryAwaitRelease()
-                                released
-                            }
+                            tryAwaitRelease()
                             onSetHoldingOriginal(false)
                         },
                         onLongPress = {
@@ -206,6 +224,7 @@ fun EditorCanvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            renderEffect = activeGpuEffect
                             scaleX = if (isCropMode) 1f else zoom
                             scaleY = if (isCropMode) 1f else zoom
                             translationX = if (isCropMode) 0f else pan.x
@@ -310,6 +329,22 @@ fun EditorCanvas(
                     .padding(12.dp)
                     .size(18.dp)
             )
+        } else if (activeGpuEffect != null && !uiState.isFullScreen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("editor_gpu_badge")
+            ) {
+                Text(
+                    text = "GPU",
+                    style = NumericReadoutStyle,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 }

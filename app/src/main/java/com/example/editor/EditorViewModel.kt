@@ -17,14 +17,18 @@ import com.example.domain.model.MaskType
 import com.example.domain.model.PhotoProject
 import com.example.domain.model.Preset
 import com.example.domain.model.ProjectVersion
+import com.example.domain.model.ResolutionPreset
 import com.example.domain.model.SyncCategory
 import com.example.export.ExportResult
 import com.example.histogram.HistogramAnalyzer
 import com.example.histogram.HistogramData
 import com.example.imageprocessing.ColorMath
 import com.example.imageprocessing.ImageDecoderUtil
+import com.example.imageprocessing.InsufficientMemoryForDecodeException
+import com.example.imageprocessing.RuntimeShaderPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +39,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
-import kotlin.math.abs
 
 enum class EditorToolCategory(val labelPt: String) {
     AUTO("Auto"),
@@ -56,7 +59,8 @@ data class ExportUiState(
     val isExporting: Boolean = false,
     val progress: Float = 0f,
     val lastResult: ExportResult? = null,
-    val error: String? = null
+    val error: String? = null,
+    val insufficientMemoryError: InsufficientMemoryForDecodeException? = null
 )
 
 data class EditorUiState(
@@ -68,6 +72,8 @@ data class EditorUiState(
     val originalBitmap: Bitmap? = null,
     val processedBitmap: Bitmap? = null,
     val isRendering: Boolean = false,
+    val gpuAccelerationEnabled: Boolean = true,
+    val isGpuPreviewActive: Boolean = false,
     val histogram: HistogramData = HistogramData(),
     val showHistogram: Boolean = false,
     val isSplitCompare: Boolean = false,
@@ -88,10 +94,13 @@ data class EditorUiState(
     val toastMessage: String? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class EditorViewModel(
     private val projectId: String,
     private val container: AppContainer
 ) : ViewModel() {
+
+    private enum class PendingExportTarget { GALLERY, SHARE, CUSTOM_URI }
 
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
@@ -102,9 +111,16 @@ class EditorViewModel(
     private var highResSourceBitmap: Bitmap? = null
     private var presetSourceBitmap: Bitmap? = null
     private var renderJob: Job? = null
-    private var persistJob: Job? = null
+    private var thumbPersistJob: Job? = null
     private var exportJob: Job? = null
-    private val thumbCache = LinkedHashMap<String, Bitmap>(32, 0.75f, true)
+    private var presetThumbJob: Job? = null
+    private val presetThumbDispatcher = Dispatchers.Default.limitedParallelism(2)
+    private val thumbCache = LinkedHashMap<String, Bitmap>(64, 0.75f, true)
+
+    private var pendingExportTarget: PendingExportTarget? = null
+    private var pendingExportSettings: ExportSettings? = null
+    private var pendingShareCallback: ((ExportResult) -> Unit)? = null
+    private var pendingCustomUri: Uri? = null
 
     init {
         observePresetsAndVersions()
@@ -124,7 +140,16 @@ class EditorViewModel(
         }
         viewModelScope.launch {
             container.preferencesRepository.preferences.collect { prefs ->
-                _uiState.update { it.copy(hapticFeedbackEnabled = prefs.hapticFeedbackEnabled) }
+                val prevGpu = _uiState.value.gpuAccelerationEnabled
+                _uiState.update {
+                    it.copy(
+                        hapticFeedbackEnabled = prefs.hapticFeedbackEnabled,
+                        gpuAccelerationEnabled = prefs.gpuAccelerationEnabled
+                    )
+                }
+                if (prevGpu != prefs.gpuAccelerationEnabled && highResSourceBitmap != null) {
+                    triggerRender(_uiState.value.adjustments, interactive = false)
+                }
             }
         }
     }
@@ -167,10 +192,14 @@ class EditorViewModel(
             fastSourceBitmap = fast
             presetSourceBitmap = thumbSrc
 
-            val initialHistory = EditHistory(
-                entries = listOf(EditHistoryEntry("Estado inicial", adjustments = project.adjustments)),
-                currentIndex = 0
-            )
+            val restoredHistory = if (project.editHistory.entries.isNotEmpty()) {
+                project.editHistory
+            } else {
+                EditHistory(
+                    entries = listOf(EditHistoryEntry("Estado inicial", adjustments = project.adjustments)),
+                    currentIndex = 0
+                )
+            }
 
             _uiState.update {
                 it.copy(
@@ -178,7 +207,8 @@ class EditorViewModel(
                     project = project,
                     adjustments = project.adjustments,
                     originalBitmap = highRes,
-                    history = initialHistory,
+                    gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
+                    history = restoredHistory,
                     selectedMaskId = project.adjustments.masks.layers.firstOrNull()?.id
                 )
             }
@@ -209,7 +239,7 @@ class EditorViewModel(
         val next = if (transform != null) transform(_uiState.value.adjustments) else _uiState.value.adjustments
         pushHistory(label, next)
         triggerRender(next, interactive = false)
-        schedulePersist(next)
+        persistStateAndScheduleThumbnail(next, _uiState.value.history)
     }
 
     private fun pushHistory(label: String, settings: AdjustmentSettings) {
@@ -218,7 +248,7 @@ class EditorViewModel(
             if (currentList.lastOrNull()?.adjustments == settings) {
                 return@update state.copy(adjustments = settings)
             }
-            val updated = (currentList + EditHistoryEntry(label = label, adjustments = settings)).takeLast(40)
+            val updated = (currentList + EditHistoryEntry(label = label, adjustments = settings)).takeLast(35)
             state.copy(
                 adjustments = settings,
                 history = EditHistory(entries = updated, currentIndex = updated.lastIndex)
@@ -231,14 +261,15 @@ class EditorViewModel(
         if (!hist.canUndo) return
         val newIdx = hist.currentIndex - 1
         val target = hist.entries[newIdx].adjustments
+        val nextHistory = hist.copy(currentIndex = newIdx)
         _uiState.update {
             it.copy(
                 adjustments = target,
-                history = hist.copy(currentIndex = newIdx)
+                history = nextHistory
             )
         }
         triggerRender(target, interactive = false)
-        schedulePersist(target)
+        persistStateAndScheduleThumbnail(target, nextHistory)
     }
 
     fun redo() {
@@ -246,28 +277,30 @@ class EditorViewModel(
         if (!hist.canRedo) return
         val newIdx = hist.currentIndex + 1
         val target = hist.entries[newIdx].adjustments
+        val nextHistory = hist.copy(currentIndex = newIdx)
         _uiState.update {
             it.copy(
                 adjustments = target,
-                history = hist.copy(currentIndex = newIdx)
+                history = nextHistory
             )
         }
         triggerRender(target, interactive = false)
-        schedulePersist(target)
+        persistStateAndScheduleThumbnail(target, nextHistory)
     }
 
     fun jumpToHistory(index: Int) {
         val hist = _uiState.value.history
         if (index !in hist.entries.indices) return
         val target = hist.entries[index].adjustments
+        val nextHistory = hist.copy(currentIndex = index)
         _uiState.update {
             it.copy(
                 adjustments = target,
-                history = hist.copy(currentIndex = index)
+                history = nextHistory
             )
         }
         triggerRender(target, interactive = false)
-        schedulePersist(target)
+        persistStateAndScheduleThumbnail(target, nextHistory)
     }
 
     fun resetAll() {
@@ -275,7 +308,7 @@ class EditorViewModel(
         _uiState.update { it.copy(basePresetAdjustments = null, selectedMaskId = null) }
         pushHistory("Restaurar original", neutral)
         triggerRender(neutral, interactive = false)
-        schedulePersist(neutral)
+        persistStateAndScheduleThumbnail(neutral, _uiState.value.history)
     }
 
     fun applyAutoTone() {
@@ -367,7 +400,7 @@ class EditorViewModel(
         _uiState.update { it.copy(basePresetAdjustments = preset.adjustments) }
         pushHistory("Predefinição: ${preset.name}", base)
         triggerRender(base, interactive = false)
-        schedulePersist(base)
+        persistStateAndScheduleThumbnail(base, _uiState.value.history)
     }
 
     fun updatePresetIntensityInteractive(intensityPercent: Float) {
@@ -397,7 +430,8 @@ class EditorViewModel(
         val missing = presets.filter { !thumbCache.containsKey(it.id) }.take(12)
         if (missing.isEmpty()) return
 
-        viewModelScope.launch(Dispatchers.Default) {
+        presetThumbJob?.cancel()
+        presetThumbJob = viewModelScope.launch(presetThumbDispatcher) {
             val newlyRendered = mutableMapOf<String, Bitmap>()
             for (preset in missing) {
                 if (thumbCache.containsKey(preset.id)) continue
@@ -411,6 +445,10 @@ class EditorViewModel(
             if (newlyRendered.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     thumbCache.putAll(newlyRendered)
+                    while (thumbCache.size > 64) {
+                        val oldestKey = thumbCache.keys.firstOrNull() ?: break
+                        thumbCache.remove(oldestKey)
+                    }
                     _uiState.update { it.copy(presetThumbnails = thumbCache.toMap()) }
                 }
             }
@@ -556,6 +594,13 @@ class EditorViewModel(
 
     fun toggleSplitCompare() {
         _uiState.update { it.copy(isSplitCompare = !it.isSplitCompare) }
+        triggerRender(_uiState.value.adjustments, interactive = false)
+    }
+
+    fun onGpuShaderFallback() {
+        if (!_uiState.value.isGpuPreviewActive) return
+        _uiState.update { it.copy(isGpuPreviewActive = false) }
+        triggerRender(_uiState.value.adjustments, interactive = false)
     }
 
     fun setHoldingOriginal(holding: Boolean) {
@@ -602,6 +647,7 @@ class EditorViewModel(
     fun exportToGallery(settings: ExportSettings) {
         val project = _uiState.value.project ?: return
         exportJob?.cancel()
+        clearPendingExport()
         exportJob = viewModelScope.launch {
             _uiState.update { it.copy(exportState = ExportUiState(isExporting = true, progress = 0.05f)) }
             try {
@@ -620,9 +666,7 @@ class EditorViewModel(
                         )
                     }
                 }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(exportState = ExportUiState(isExporting = false, error = err.localizedMessage ?: "Erro na exportação"))
-                    }
+                    handleExportFailure(err, PendingExportTarget.GALLERY, settings, null, null)
                 }
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(exportState = ExportUiState(isExporting = false, error = "Exportação cancelada.")) }
@@ -633,6 +677,7 @@ class EditorViewModel(
     fun exportForShare(settings: ExportSettings, onReady: (ExportResult) -> Unit) {
         val project = _uiState.value.project ?: return
         exportJob?.cancel()
+        clearPendingExport()
         exportJob = viewModelScope.launch {
             _uiState.update { it.copy(exportState = ExportUiState(isExporting = true, progress = 0.05f)) }
             try {
@@ -647,9 +692,7 @@ class EditorViewModel(
                     _uiState.update { it.copy(exportState = ExportUiState(isExporting = false, progress = 1f, lastResult = result)) }
                     onReady(result)
                 }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(exportState = ExportUiState(isExporting = false, error = err.localizedMessage ?: "Erro ao preparar compartilhamento"))
-                    }
+                    handleExportFailure(err, PendingExportTarget.SHARE, settings, onReady, null)
                 }
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(exportState = ExportUiState(isExporting = false)) }
@@ -660,6 +703,7 @@ class EditorViewModel(
     fun exportToCustomLocation(settings: ExportSettings, uri: Uri) {
         val project = _uiState.value.project ?: return
         exportJob?.cancel()
+        clearPendingExport()
         exportJob = viewModelScope.launch {
             _uiState.update { it.copy(exportState = ExportUiState(isExporting = true, progress = 0.05f)) }
             try {
@@ -679,9 +723,7 @@ class EditorViewModel(
                         )
                     }
                 }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(exportState = ExportUiState(isExporting = false, error = err.localizedMessage ?: "Erro ao salvar"))
-                    }
+                    handleExportFailure(err, PendingExportTarget.CUSTOM_URI, settings, null, uri)
                 }
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(exportState = ExportUiState(isExporting = false)) }
@@ -689,11 +731,82 @@ class EditorViewModel(
         }
     }
 
+    private fun handleExportFailure(
+        err: Throwable,
+        target: PendingExportTarget,
+        settings: ExportSettings,
+        shareCallback: ((ExportResult) -> Unit)?,
+        customUri: Uri?
+    ) {
+        if (err is InsufficientMemoryForDecodeException) {
+            pendingExportTarget = target
+            pendingExportSettings = settings
+            pendingShareCallback = shareCallback
+            pendingCustomUri = customUri
+            _uiState.update {
+                it.copy(
+                    exportState = ExportUiState(
+                        isExporting = false,
+                        error = err.localizedMessage,
+                        insufficientMemoryError = err
+                    )
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    exportState = ExportUiState(
+                        isExporting = false,
+                        error = err.localizedMessage ?: "Erro na exportação"
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Re-runs the failed original-resolution export at the suggested reduced resolution
+     * ONLY after explicit user approval in the confirmation dialog.
+     */
+    fun approveReducedResolutionExport() {
+        val memErr = _uiState.value.exportState.insufficientMemoryError ?: return
+        val target = pendingExportTarget ?: return
+        val baseSettings = pendingExportSettings ?: return
+        val shareCb = pendingShareCallback
+        val customUri = pendingCustomUri
+        clearPendingExport()
+
+        val approvedSettings = baseSettings.copy(
+            resolutionPreset = ResolutionPreset.CUSTOM,
+            customMaxLongEdgePx = memErr.suggestedMaxEdge
+        )
+        when (target) {
+            PendingExportTarget.GALLERY -> exportToGallery(approvedSettings)
+            PendingExportTarget.SHARE -> if (shareCb != null) exportForShare(approvedSettings, shareCb)
+            PendingExportTarget.CUSTOM_URI -> if (customUri != null) exportToCustomLocation(approvedSettings, customUri)
+        }
+    }
+
+    fun dismissInsufficientMemoryDialog() {
+        clearPendingExport()
+        _uiState.update {
+            it.copy(exportState = it.exportState.copy(insufficientMemoryError = null))
+        }
+    }
+
+    private fun clearPendingExport() {
+        pendingExportTarget = null
+        pendingExportSettings = null
+        pendingShareCallback = null
+        pendingCustomUri = null
+    }
+
     fun cancelExport() {
         exportJob?.cancel()
     }
 
     fun resetExportState() {
+        clearPendingExport()
         _uiState.update { it.copy(exportState = ExportUiState()) }
     }
 
@@ -705,11 +818,24 @@ class EditorViewModel(
         _uiState.update { it.copy(toastMessage = null) }
     }
 
-    fun saveNowSync() {
-        val current = _uiState.value.adjustments
-        viewModelScope.launch {
-            container.projectRepository.saveAdjustments(projectId, current, regenerateThumbnail = true)
+    /**
+     * Lifecycle-safe persistence flush executed on [AppContainer.applicationScope] so leaving the
+     * editor, backgrounding the app, or process suspension never loses adjustments or Undo/Redo history.
+     */
+    fun flushUnsavedState() {
+        val state = _uiState.value
+        if (state.project == null) return
+        val currentAdj = state.adjustments
+        val currentHist = state.history
+        thumbPersistJob?.cancel()
+        container.applicationScope.launch {
+            container.projectRepository.saveProjectStateImmediate(projectId, currentAdj, currentHist)
+            container.projectRepository.regenerateThumbnail(projectId, currentAdj)
         }
+    }
+
+    fun saveNowSync() {
+        flushUnsavedState()
     }
 
     private fun triggerRender(settings: AdjustmentSettings, interactive: Boolean) {
@@ -720,6 +846,29 @@ class EditorViewModel(
             val overlayMaskId = if (state.selectedTool == EditorToolCategory.MASKS && state.showMaskOverlay) {
                 state.selectedMaskId
             } else null
+
+            val canUseGpu = state.gpuAccelerationEnabled &&
+                RuntimeShaderPreview.supportsFullSettingsOnGpu(settings) &&
+                !state.isSplitCompare &&
+                overlayMaskId == null &&
+                highResSourceBitmap != null
+
+            if (canUseGpu) {
+                // GPU RuntimeShader renders directly on originalBitmap in EditorCanvas —
+                // never apply adjustments twice!
+                _uiState.update { it.copy(isGpuPreviewActive = true, isRendering = false) }
+                if (interactive) {
+                    delay(180)
+                }
+                val fastSrc = fastSourceBitmap ?: return@launch
+                val histSample = container.engine.processBitmap(fastSrc, settings, applyCropAndGeometry = false)
+                val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(histSample) }
+                histSample.recycle()
+                _uiState.update { it.copy(histogram = hist) }
+                return@launch
+            }
+
+            _uiState.update { it.copy(isGpuPreviewActive = false) }
 
             if (interactive) {
                 // Fast responsive pass while dragging
@@ -744,13 +893,18 @@ class EditorViewModel(
         }
     }
 
-    private fun schedulePersist(settings: AdjustmentSettings) {
-        persistJob?.cancel()
-        persistJob = viewModelScope.launch {
+    private fun persistStateAndScheduleThumbnail(settings: AdjustmentSettings, history: EditHistory) {
+        container.applicationScope.launch {
             val prefs = container.preferencesRepository.preferences.first()
             if (!prefs.autoSaveEnabled) return@launch
-            delay(450)
-            container.projectRepository.saveAdjustments(projectId, settings, regenerateThumbnail = true)
+            container.projectRepository.saveProjectStateImmediate(projectId, settings, history)
+        }
+        thumbPersistJob?.cancel()
+        thumbPersistJob = container.applicationScope.launch {
+            val prefs = container.preferencesRepository.preferences.first()
+            if (!prefs.autoSaveEnabled) return@launch
+            delay(650)
+            container.projectRepository.regenerateThumbnail(projectId, settings)
         }
     }
 
@@ -764,9 +918,11 @@ class EditorViewModel(
     }
 
     override fun onCleared() {
+        flushUnsavedState()
         super.onCleared()
         renderJob?.cancel()
         exportJob?.cancel()
+        presetThumbJob?.cancel()
     }
 
     companion object {

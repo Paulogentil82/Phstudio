@@ -58,6 +58,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
@@ -116,8 +120,19 @@ fun EditorScreen(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                editorViewModel.flushUnsavedState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun exitEditor() {
-        editorViewModel.saveNowSync()
+        editorViewModel.flushUnsavedState()
         onNavigateBack()
     }
 
@@ -290,7 +305,8 @@ fun EditorScreen(
                         },
                         onCommitCrop = { editorViewModel.commitAdjustment("Corte") },
                         onBrushStroke = { x, y -> editorViewModel.addBrushStrokePoint(x, y) },
-                        onBrushCommit = { editorViewModel.commitAdjustment("Traço de pincel") }
+                        onBrushCommit = { editorViewModel.commitAdjustment("Traço de pincel") },
+                        onGpuFallback = { editorViewModel.onGpuShaderFallback() }
                     )
                 }
 
@@ -518,6 +534,8 @@ fun EditorScreen(
                 }
             },
             onExportToCustomUri = { settings, uri -> editorViewModel.exportToCustomLocation(settings, uri) },
+            onApproveReducedResolution = { editorViewModel.approveReducedResolutionExport() },
+            onDismissInsufficientMemory = { editorViewModel.dismissInsufficientMemoryDialog() },
             onCancelExport = { editorViewModel.cancelExport() },
             onDismiss = { showExportSheet = false }
         )

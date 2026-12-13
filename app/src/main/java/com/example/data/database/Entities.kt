@@ -18,7 +18,9 @@ data class PhotoProjectEntity(
     val isFavorite: Boolean,
     val createdAt: Long,
     val modifiedAt: Long,
-    val thumbnailPath: String?
+    val thumbnailPath: String?,
+    val historyJson: String = "",
+    val historyIndex: Int = -1
 )
 
 @Entity(tableName = "albums")

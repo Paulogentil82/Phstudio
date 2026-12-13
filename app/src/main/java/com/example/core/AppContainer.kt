@@ -9,6 +9,9 @@ import com.example.data.serialization.AdjustmentJsonSerializer
 import com.example.domain.model.AdjustmentSettings
 import com.example.export.ImageExporter
 import com.example.imageprocessing.ImageProcessingEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
+    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val serializer = AdjustmentJsonSerializer()
     val engine = ImageProcessingEngine()
     val database = PhStudioDatabase.getInstance(appContext)
