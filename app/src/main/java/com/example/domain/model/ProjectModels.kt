@@ -1,0 +1,108 @@
+package com.example.domain.model
+
+import com.squareup.moshi.JsonClass
+
+enum class SyncCategory(val labelPt: String) {
+    LIGHT("Luz"),
+    COLOR("Cor"),
+    CURVES("Curvas"),
+    HSL("Mistura HSL"),
+    COLOR_GRADING("Color Grading"),
+    EFFECTS("Efeitos"),
+    DETAIL("Detalhes"),
+    CROP_GEOMETRY("Corte e Geometria")
+}
+
+@JsonClass(generateAdapter = true)
+data class OriginalImageReference(
+    val uriString: String,
+    val displayName: String,
+    val mimeType: String = "image/jpeg",
+    val width: Int = 0,
+    val height: Int = 0,
+    val fileSizeBytes: Long = 0L
+)
+
+data class PhotoProject(
+    val id: String,
+    val original: OriginalImageReference,
+    val adjustments: AdjustmentSettings = AdjustmentSettings(),
+    val isFavorite: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val modifiedAt: Long = System.currentTimeMillis(),
+    val thumbnailPath: String? = null
+)
+
+data class Album(
+    val id: String,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val photoCount: Int = 0,
+    val coverUri: String? = null
+)
+
+data class EditHistoryEntry(
+    val label: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val adjustments: AdjustmentSettings
+)
+
+data class EditHistory(
+    val entries: List<EditHistoryEntry> = emptyList(),
+    val currentIndex: Int = -1
+) {
+    val canUndo: Boolean get() = currentIndex > 0
+    val canRedo: Boolean get() = currentIndex in 0 until (entries.size - 1)
+}
+
+data class ProjectVersion(
+    val id: String,
+    val projectId: String,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val adjustments: AdjustmentSettings
+)
+
+enum class PresetCategory(val labelPt: String) {
+    NATURAL("Natural"),
+    CINEMATIC("Cinematográfico"),
+    PORTRAIT("Retrato"),
+    LANDSCAPE("Paisagem"),
+    BLACK_AND_WHITE("Preto e Branco"),
+    VINTAGE("Vintage e Analógico"),
+    SPORTS("Esportes"),
+    URBAN("Urbano"),
+    MINIMALIST("Minimalista"),
+    TRAVEL("Viagem"),
+    CUSTOM("Personalizadas")
+}
+
+@JsonClass(generateAdapter = true)
+data class Preset(
+    val id: String,
+    val name: String,
+    val category: PresetCategory,
+    val customCategoryName: String? = null,
+    val description: String,
+    val adjustments: AdjustmentSettings,
+    val isBuiltIn: Boolean = true,
+    val isFavorite: Boolean = false,
+    val includedCategories: Set<SyncCategory> = setOf(
+        SyncCategory.LIGHT,
+        SyncCategory.COLOR,
+        SyncCategory.CURVES,
+        SyncCategory.HSL,
+        SyncCategory.COLOR_GRADING,
+        SyncCategory.EFFECTS,
+        SyncCategory.DETAIL
+    ),
+    val schemaVersion: Int = 1
+)
+
+@JsonClass(generateAdapter = true)
+data class PresetExportEnvelope(
+    val format: String = "ph_studio_preset_bundle",
+    val version: Int = 1,
+    val exportedAt: Long = System.currentTimeMillis(),
+    val presets: List<Preset>
+)

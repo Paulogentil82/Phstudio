@@ -1,0 +1,378 @@
+package com.example.settings
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.R
+import com.example.core.AppContainer
+import com.example.domain.model.ApplicationPreferences
+import com.example.domain.model.ExportFormat
+import com.example.domain.model.PreviewQuality
+import com.example.domain.model.ResolutionPreset
+import com.example.domain.model.ThemeMode
+import com.example.imageprocessing.RuntimeShaderPreview
+import com.example.ui.theme.NumericReadoutStyle
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    container: AppContainer,
+    onShowMessage: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val prefs by container.preferencesRepository.preferences.collectAsStateWithLifecycle(
+        initialValue = ApplicationPreferences()
+    )
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var cacheBytes by remember { mutableLongStateOf(container.projectRepository.getThumbnailCacheSizeBytes()) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+
+    val restorePresetsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val json = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+                if (json != null) {
+                    container.presetRepository.importPresetsFromJson(json)
+                        .onSuccess { count -> onShowMessage("$count predefinição(ões) restaurada(s).") }
+                        .onFailure { onShowMessage(context.getString(R.string.error_invalid_preset)) }
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        TopAppBar(
+            title = { Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.titleMedium) },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_list")
+        ) {
+            item {
+                SettingsSection(title = stringResource(R.string.settings_appearance)) {
+                    Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.themeMode == mode,
+                                onClick = { scope.launch { container.preferencesRepository.updateThemeMode(mode) } },
+                                label = { Text(mode.labelPt) },
+                                modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsSection(title = stringResource(R.string.settings_performance)) {
+                    Text(stringResource(R.string.settings_preview_quality), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PreviewQuality.entries.forEach { quality ->
+                            FilterChip(
+                                selected = prefs.previewQuality == quality,
+                                onClick = { scope.launch { container.preferencesRepository.updatePreviewQuality(quality) } },
+                                label = { Text(quality.labelPt) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_gpu_accel),
+                        subtitle = if (RuntimeShaderPreview.isSupported()) {
+                            "RuntimeShader (AGSL) disponível neste dispositivo"
+                        } else {
+                            "Modo CPU determinístico ativo (Android < 13)"
+                        },
+                        checked = prefs.gpuAccelerationEnabled,
+                        onCheckedChange = { scope.launch { container.preferencesRepository.updateGpuAcceleration(it) } }
+                    )
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_haptics),
+                        subtitle = "Resposta tátil sutil em controles e redefinições",
+                        checked = prefs.hapticFeedbackEnabled,
+                        onCheckedChange = { scope.launch { container.preferencesRepository.updateHapticFeedback(it) } }
+                    )
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_auto_save),
+                        subtitle = "Salva projetos automaticamente em armazenamento local",
+                        checked = prefs.autoSaveEnabled,
+                        onCheckedChange = { scope.launch { container.preferencesRepository.updateAutoSave(it) } }
+                    )
+                }
+            }
+
+            item {
+                SettingsSection(title = stringResource(R.string.settings_export_defaults)) {
+                    Text(stringResource(R.string.export_format), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExportFormat.entries.forEach { fmt ->
+                            FilterChip(
+                                selected = prefs.defaultExportFormat == fmt,
+                                onClick = { scope.launch { container.preferencesRepository.updateDefaultExportFormat(fmt) } },
+                                label = { Text(fmt.label) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(stringResource(R.string.export_quality), style = MaterialTheme.typography.labelLarge)
+                        Text("${prefs.defaultExportQuality}%", style = NumericReadoutStyle, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = prefs.defaultExportQuality.toFloat(),
+                        onValueChange = { scope.launch { container.preferencesRepository.updateDefaultExportQuality(it.toInt()) } },
+                        valueRange = 50f..100f
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(stringResource(R.string.export_resolution), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            ResolutionPreset.ORIGINAL,
+                            ResolutionPreset.PX_2160,
+                            ResolutionPreset.PX_1440,
+                            ResolutionPreset.PX_1080
+                        ).forEach { res ->
+                            FilterChip(
+                                selected = prefs.defaultExportResolution == res,
+                                onClick = { scope.launch { container.preferencesRepository.updateDefaultExportResolution(res) } },
+                                label = {
+                                    Text(if (res == ResolutionPreset.ORIGINAL) "Original" else "${res.maxLongEdgePx}px")
+                                }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    SettingSwitchRow(
+                        title = stringResource(R.string.export_preserve_exif),
+                        subtitle = "Mantém câmera, lente, abertura e ISO em arquivos JPEG",
+                        checked = prefs.preserveExifByDefault,
+                        onCheckedChange = { scope.launch { container.preferencesRepository.updatePreserveExif(it) } }
+                    )
+                    SettingSwitchRow(
+                        title = stringResource(R.string.export_strip_gps),
+                        subtitle = "Remove coordenadas geográficas ao exportar",
+                        checked = prefs.stripGpsByDefault,
+                        onCheckedChange = { scope.launch { container.preferencesRepository.updateStripGps(it) } }
+                    )
+                }
+            }
+
+            item {
+                SettingsSection(title = stringResource(R.string.settings_storage)) {
+                    val mbText = String.format("%.2f MB", cacheBytes / (1024f * 1024f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.settings_clear_cache), style = MaterialTheme.typography.bodyLarge)
+                            Text("Espaço usado: $mbText", style = NumericReadoutStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                container.projectRepository.clearThumbnailCache()
+                                cacheBytes = container.projectRepository.getThumbnailCacheSizeBytes()
+                                onShowMessage(context.getString(R.string.msg_cache_cleared))
+                            }
+                        }) {
+                            Text("Limpar")
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val custom = container.presetRepository.allPresets.first().filter { !it.isBuiltIn }
+                                    if (custom.isEmpty()) {
+                                        onShowMessage("Nenhuma predefinição personalizada para backup.")
+                                    } else {
+                                        val json = container.presetRepository.exportPresetsToJson(custom)
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_SUBJECT, "Backup Predefinições PH Studio")
+                                            putExtra(Intent.EXTRA_TEXT, json)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Backup de Predefinições"))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Backup JSON")
+                        }
+                        OutlinedButton(
+                            onClick = { restorePresetsLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Restaurar JSON")
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = {
+                        scope.launch {
+                            container.preferencesRepository.resetAll()
+                            onShowMessage("Preferências redefinidas para o padrão.")
+                        }
+                    }) {
+                        Text(stringResource(R.string.settings_reset_prefs), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            item {
+                SettingsSection(title = stringResource(R.string.settings_about)) {
+                    Text("PH Studio — Editor Fotográfico Profissional", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Versão ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Motor 100% Offline",
+                        style = NumericReadoutStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_privacy_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(onClick = { showPrivacyDialog = true }) {
+                        Text("Ler Política de Privacidade")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            title = { Text(stringResource(R.string.settings_privacy_title)) },
+            text = {
+                Text(
+                    "O PH Studio processa todas as fotografias exclusivamente no hardware do seu dispositivo Android.\n\n" +
+                        "• Sem envio automático para nuvem ou servidores externos.\n" +
+                        "• Sem telemetria, analytics ou SDKs de rastreamento.\n" +
+                        "• Sem anúncios ou contas obrigatórias.\n" +
+                        "• As fotos originais nunca são sobrescritas.\n" +
+                        "• Remoção opcional de metadados GPS ativada por padrão na exportação."
+                )
+            },
+            confirmButton = {
+                Button(onClick = { showPrivacyDialog = false }) {
+                    Text("Entendi")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = title.uppercase(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.height(10.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

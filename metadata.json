@@ -1,0 +1,6 @@
+{
+  "name": "PH Studio",
+  "description": "Editor fotográfico profissional offline para Android com ajustes avançados de luz, cor, curvas, HSL, color grading, máscaras, 60 predefinições e exportação em alta resolução.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

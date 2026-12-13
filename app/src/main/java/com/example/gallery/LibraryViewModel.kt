@@ -1,0 +1,389 @@
+package com.example.gallery
+
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.core.AppContainer
+import com.example.domain.model.AdjustmentSettings
+import com.example.domain.model.Album
+import com.example.domain.model.ExportSettings
+import com.example.domain.model.LibrarySortOrder
+import com.example.domain.model.PhotoProject
+import com.example.domain.model.Preset
+import com.example.domain.model.SyncCategory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+
+data class BatchOperationState(
+    val isRunning: Boolean = false,
+    val title: String = "",
+    val completed: Int = 0,
+    val total: Int = 0,
+    val errors: List<String> = emptyList(),
+    val finishedMessage: String? = null
+)
+
+data class LibraryUiState(
+    val projects: List<PhotoProject> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val presets: List<Preset> = emptyList(),
+    val searchQuery: String = "",
+    val favoritesOnly: Boolean = false,
+    val sortOrder: LibrarySortOrder = LibrarySortOrder.MODIFIED_DESC,
+    val selectedProjectIds: Set<String> = emptySet(),
+    val isImporting: Boolean = false,
+    val activeAlbumId: String? = null,
+    val activeAlbumName: String? = null,
+    val snackbarMessage: String? = null,
+    val batchState: BatchOperationState = BatchOperationState()
+) {
+    val isSelectionMode: Boolean get() = selectedProjectIds.isNotEmpty()
+}
+
+class LibraryViewModel(
+    private val container: AppContainer
+) : ViewModel() {
+
+    private val searchQuery = MutableStateFlow("")
+    private val favoritesOnly = MutableStateFlow(false)
+    private val sortOrder = MutableStateFlow(LibrarySortOrder.MODIFIED_DESC)
+    private val selectedIds = MutableStateFlow<Set<String>>(emptySet())
+    private val isImporting = MutableStateFlow(false)
+    private val activeAlbumId = MutableStateFlow<String?>(null)
+    private val snackbarMessage = MutableStateFlow<String?>(null)
+    private val batchState = MutableStateFlow(BatchOperationState())
+
+    private var batchJob: Job? = null
+
+    val copiedAdjustments: StateFlow<AdjustmentSettings?> = container.copiedAdjustments
+
+    val uiState: StateFlow<LibraryUiState> = combine(
+        container.projectRepository.allProjects,
+        container.projectRepository.allAlbums,
+        container.presetRepository.allPresets,
+        combine(searchQuery, favoritesOnly, sortOrder, selectedIds, isImporting) { q, fav, sort, sel, imp ->
+            FilterParams(q, fav, sort, sel, imp)
+        },
+        combine(activeAlbumId, snackbarMessage, batchState) { alb, msg, batch ->
+            Triple(alb, msg, batch)
+        }
+    ) { allProjects, albums, presets, filter, extra ->
+        val filtered = allProjects
+            .filter { proj ->
+                (!filter.favoritesOnly || proj.isFavorite) &&
+                    (filter.searchQuery.isBlank() ||
+                        proj.original.displayName.contains(filter.searchQuery, ignoreCase = true))
+            }
+            .let { list ->
+                when (filter.sortOrder) {
+                    LibrarySortOrder.MODIFIED_DESC -> list.sortedByDescending { it.modifiedAt }
+                    LibrarySortOrder.CREATED_DESC -> list.sortedByDescending { it.createdAt }
+                    LibrarySortOrder.NAME_ASC -> list.sortedBy { it.original.displayName.lowercase() }
+                }
+            }
+        val activeAlbum = albums.find { it.id == extra.first }
+        LibraryUiState(
+            projects = filtered,
+            albums = albums,
+            presets = presets,
+            searchQuery = filter.searchQuery,
+            favoritesOnly = filter.favoritesOnly,
+            sortOrder = filter.sortOrder,
+            selectedProjectIds = filter.selectedIds,
+            isImporting = filter.isImporting,
+            activeAlbumId = extra.first,
+            activeAlbumName = activeAlbum?.name,
+            snackbarMessage = extra.second,
+            batchState = extra.third
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = LibraryUiState()
+    )
+
+    fun observeAlbumProjects(albumId: String): StateFlow<List<PhotoProject>> =
+        container.projectRepository.observeProjectsInAlbum(albumId)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun updateSearch(query: String) {
+        searchQuery.value = query
+    }
+
+    fun setFavoritesOnly(onlyFavs: Boolean) {
+        favoritesOnly.value = onlyFavs
+    }
+
+    fun setSortOrder(order: LibrarySortOrder) {
+        sortOrder.value = order
+    }
+
+    fun toggleSelection(projectId: String) {
+        selectedIds.update { current ->
+            if (projectId in current) current - projectId else current + projectId
+        }
+    }
+
+    fun clearSelection() {
+        selectedIds.value = emptySet()
+    }
+
+    fun selectAllVisible() {
+        selectedIds.value = uiState.value.projects.map { it.id }.toSet()
+    }
+
+    fun clearSnackbar() {
+        snackbarMessage.value = null
+    }
+
+    fun postMessage(message: String) {
+        snackbarMessage.value = message
+    }
+
+    fun importPhotos(uris: List<Uri>, onSingleImported: ((String) -> Unit)? = null) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            isImporting.value = true
+            try {
+                val created = container.projectRepository.importPhotos(uris)
+                if (created.size == 1 && onSingleImported != null) {
+                    onSingleImported(created.first().id)
+                } else if (created.isNotEmpty()) {
+                    snackbarMessage.value = "${created.size} foto(s) importada(s) com sucesso."
+                } else {
+                    snackbarMessage.value = "Nenhuma fotografia pôde ser importada."
+                }
+            } catch (t: Throwable) {
+                snackbarMessage.value = "Erro ao importar imagem: ${t.localizedMessage ?: "formato não suportado"}"
+            } finally {
+                isImporting.value = false
+            }
+        }
+    }
+
+    fun createCameraOutputUri(context: Context): Uri {
+        val dir = File(context.cacheDir, "captures").apply { mkdirs() }
+        val file = File(dir, "PHStudio_${System.currentTimeMillis()}.jpg")
+        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }
+
+    fun toggleFavorite(project: PhotoProject) {
+        viewModelScope.launch {
+            container.projectRepository.setFavorite(project.id, !project.isFavorite)
+        }
+    }
+
+    fun duplicateProject(projectId: String) {
+        viewModelScope.launch {
+            val copy = container.projectRepository.duplicateProject(projectId)
+            if (copy != null) {
+                snackbarMessage.value = "Projeto duplicado."
+            }
+        }
+    }
+
+    fun deleteSelectedProjects() {
+        val ids = selectedIds.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            container.projectRepository.deleteProjects(ids)
+            selectedIds.value = emptySet()
+            snackbarMessage.value = "${ids.size} projeto(s) excluído(s). As fotos originais foram mantidas."
+        }
+    }
+
+    fun createAlbum(name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            container.projectRepository.createAlbum(name)
+            snackbarMessage.value = "Álbum \"$name\" criado."
+        }
+    }
+
+    fun renameAlbum(albumId: String, newName: String) {
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            container.projectRepository.renameAlbum(albumId, newName)
+        }
+    }
+
+    fun deleteAlbum(albumId: String) {
+        viewModelScope.launch {
+            container.projectRepository.deleteAlbum(albumId)
+            snackbarMessage.value = "Álbum removido."
+        }
+    }
+
+    fun addSelectedToAlbum(albumId: String) {
+        val ids = selectedIds.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            container.projectRepository.addProjectsToAlbum(ids, albumId)
+            selectedIds.value = emptySet()
+            snackbarMessage.value = "${ids.size} foto(s) adicionada(s) ao álbum."
+        }
+    }
+
+    fun batchApplyPreset(preset: Preset, categories: Set<SyncCategory>) {
+        val ids = selectedIds.value.toList()
+        if (ids.isEmpty()) return
+        batchJob?.cancel()
+        batchJob = viewModelScope.launch {
+            batchState.value = BatchOperationState(
+                isRunning = true,
+                title = "Aplicando \"${preset.name}\" em lote…",
+                completed = 0,
+                total = ids.size
+            )
+            try {
+                container.projectRepository.batchApplyAdjustments(
+                    projectIds = ids,
+                    sourceAdjustments = preset.adjustments.copy(appliedPresetId = preset.id),
+                    categories = categories
+                ) { done, total ->
+                    batchState.update { it.copy(completed = done, total = total) }
+                }
+                selectedIds.value = emptySet()
+                batchState.value = BatchOperationState(
+                    isRunning = false,
+                    finishedMessage = "Predefinição aplicada em ${ids.size} foto(s)."
+                )
+            } catch (_: CancellationException) {
+                batchState.value = BatchOperationState(
+                    isRunning = false,
+                    finishedMessage = "Operação em lote cancelada."
+                )
+            }
+        }
+    }
+
+    fun batchSyncCopiedSettings(categories: Set<SyncCategory>) {
+        val copied = container.copiedAdjustments.value ?: return
+        val ids = selectedIds.value.toList()
+        if (ids.isEmpty()) return
+        batchJob?.cancel()
+        batchJob = viewModelScope.launch {
+            batchState.value = BatchOperationState(
+                isRunning = true,
+                title = "Sincronizando ajustes em lote…",
+                completed = 0,
+                total = ids.size
+            )
+            try {
+                container.projectRepository.batchApplyAdjustments(
+                    projectIds = ids,
+                    sourceAdjustments = copied,
+                    categories = categories
+                ) { done, total ->
+                    batchState.update { it.copy(completed = done, total = total) }
+                }
+                selectedIds.value = emptySet()
+                batchState.value = BatchOperationState(
+                    isRunning = false,
+                    finishedMessage = "Ajustes sincronizados em ${ids.size} foto(s)."
+                )
+            } catch (_: CancellationException) {
+                batchState.value = BatchOperationState(
+                    isRunning = false,
+                    finishedMessage = "Sincronização cancelada."
+                )
+            }
+        }
+    }
+
+    fun batchExportSelected() {
+        val ids = selectedIds.value.toList()
+        if (ids.isEmpty()) return
+        batchJob?.cancel()
+        batchJob = viewModelScope.launch {
+            val prefs = container.preferencesRepository.preferences.first()
+            val exportSettings = ExportSettings(
+                format = prefs.defaultExportFormat,
+                quality = prefs.defaultExportQuality,
+                resolutionPreset = prefs.defaultExportResolution,
+                preserveExif = prefs.preserveExifByDefault,
+                stripGps = prefs.stripGpsByDefault
+            )
+            batchState.value = BatchOperationState(
+                isRunning = true,
+                title = "Exportando ${ids.size} foto(s) para a Galeria…",
+                completed = 0,
+                total = ids.size
+            )
+            val errors = mutableListOf<String>()
+            var exportedCount = 0
+            try {
+                ids.forEachIndexed { idx, id ->
+                    val proj = container.projectRepository.getProject(id)
+                    if (proj != null) {
+                        val result = container.imageExporter.exportToGallery(
+                            project = proj,
+                            adjustments = proj.adjustments,
+                            settings = exportSettings
+                        )
+                        result.onSuccess { exportedCount++ }
+                            .onFailure { err ->
+                                errors.add("${proj.original.displayName}: ${err.localizedMessage ?: "Erro"}")
+                            }
+                    }
+                    batchState.update { it.copy(completed = idx + 1, errors = errors.toList()) }
+                }
+                selectedIds.value = emptySet()
+                batchState.value = BatchOperationState(
+                    isRunning = false,
+                    completed = ids.size,
+                    total = ids.size,
+                    errors = errors,
+                    finishedMessage = if (errors.isEmpty()) {
+                        "$exportedCount foto(s) exportada(s) para Pictures/PH Studio."
+                    } else {
+                        "$exportedCount exportada(s), ${errors.size} com falha."
+                    }
+                )
+            } catch (_: CancellationException) {
+                batchState.value = BatchOperationState(
+                    isRunning = false,
+                    finishedMessage = "Exportação em lote cancelada ($exportedCount concluída(s))."
+                )
+            }
+        }
+    }
+
+    fun cancelBatchOperation() {
+        batchJob?.cancel()
+    }
+
+    fun dismissBatchStatus() {
+        batchState.value = BatchOperationState()
+    }
+
+    private data class FilterParams(
+        val searchQuery: String,
+        val favoritesOnly: Boolean,
+        val sortOrder: LibrarySortOrder,
+        val selectedIds: Set<String>,
+        val isImporting: Boolean
+    )
+
+    companion object {
+        fun factory(container: AppContainer): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    LibraryViewModel(container) as T
+            }
+    }
+}

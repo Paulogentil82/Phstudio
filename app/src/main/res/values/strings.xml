@@ -1,0 +1,228 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PH Studio</string>
+    <string name="app_tagline">Estúdio Fotográfico Profissional</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_library">Biblioteca</string>
+    <string name="nav_albums">Álbuns</string>
+    <string name="nav_presets">Predefinições</string>
+    <string name="nav_settings">Configurações</string>
+
+    <!-- Library -->
+    <string name="library_title">Biblioteca</string>
+    <string name="library_import_photo">Importar fotos</string>
+    <string name="library_capture_photo">Câmera</string>
+    <string name="library_search_hint">Buscar por nome do arquivo…</string>
+    <string name="library_empty_title">Seu estúdio está pronto</string>
+    <string name="library_empty_subtitle">Importe uma ou mais fotografias da galeria ou capture com a câmera para iniciar a edição não destrutiva.</string>
+    <string name="library_favorites_only">Favoritas</string>
+    <string name="library_all_photos">Todas</string>
+    <string name="library_recent">Recentes</string>
+    <string name="library_sort">Ordenar</string>
+    <string name="sort_modified_desc">Modificação (recentes)</string>
+    <string name="sort_created_desc">Criação (recentes)</string>
+    <string name="sort_name_asc">Nome (A–Z)</string>
+    <string name="library_selected_count">%1$d selecionada(s)</string>
+    <string name="action_delete">Excluir</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_confirm">Confirmar</string>
+    <string name="action_save">Salvar</string>
+    <string name="action_reset">Redefinir</string>
+    <string name="action_apply">Aplicar</string>
+    <string name="action_close">Fechar</string>
+    <string name="action_duplicate">Duplicar</string>
+    <string name="action_rename">Renomear</string>
+    <string name="action_share">Compartilhar</string>
+    <string name="action_export">Exportar</string>
+    <string name="action_batch_edit">Edição em lote</string>
+    <string name="action_add_to_album">Adicionar ao álbum</string>
+    <string name="delete_project_title">Excluir projeto(s)?</string>
+    <string name="delete_project_message">Somente os projetos de edição no PH Studio serão removidos. Suas fotografias originais permanecem intactas no dispositivo.</string>
+
+    <!-- Albums -->
+    <string name="albums_title">Álbuns</string>
+    <string name="albums_create">Novo álbum</string>
+    <string name="albums_empty">Crie álbuns personalizados para organizar suas sessões e coleções fotográficas.</string>
+    <string name="album_name_hint">Nome do álbum</string>
+    <string name="album_favorites">Favoritas</string>
+    <string name="album_photo_count">%1$d foto(s)</string>
+
+    <!-- Editor top bar -->
+    <string name="editor_back">Voltar</string>
+    <string name="editor_undo">Desfazer</string>
+    <string name="editor_redo">Refazer</string>
+    <string name="editor_history">Histórico</string>
+    <string name="editor_compare">Antes e Depois</string>
+    <string name="editor_export">Exportar</string>
+    <string name="editor_more">Mais opções</string>
+    <string name="editor_copy_settings">Copiar ajustes</string>
+    <string name="editor_paste_settings">Colar ajustes</string>
+    <string name="editor_reset_all">Restaurar original</string>
+    <string name="editor_toggle_histogram">Histograma RGB</string>
+    <string name="editor_fullscreen">Tela cheia</string>
+    <string name="editor_save_version">Salvar versão</string>
+    <string name="editor_versions">Versões do projeto</string>
+    <string name="editor_original_badge">ORIGINAL</string>
+    <string name="editor_edited_badge">EDITADA</string>
+
+    <!-- Editor tool categories -->
+    <string name="tool_auto">Auto</string>
+    <string name="tool_presets">Predefinições</string>
+    <string name="tool_light">Luz</string>
+    <string name="tool_color">Cor</string>
+    <string name="tool_curves">Curvas</string>
+    <string name="tool_hsl">Mistura HSL</string>
+    <string name="tool_grading">Color Grading</string>
+    <string name="tool_effects">Efeitos</string>
+    <string name="tool_detail">Detalhes</string>
+    <string name="tool_geometry">Geometria</string>
+    <string name="tool_crop">Corte</string>
+    <string name="tool_masks">Máscaras</string>
+
+    <!-- Light adjustments -->
+    <string name="adj_exposure">Exposição</string>
+    <string name="adj_brightness">Brilho</string>
+    <string name="adj_contrast">Contraste</string>
+    <string name="adj_highlights">Realces</string>
+    <string name="adj_shadows">Sombras</string>
+    <string name="adj_whites">Brancos</string>
+    <string name="adj_blacks">Pretos</string>
+    <string name="adj_gamma">Gama</string>
+    <string name="adj_auto_tone">Ajuste Tonal Automático</string>
+
+    <!-- Color adjustments -->
+    <string name="adj_temperature">Temperatura</string>
+    <string name="adj_tint">Matiz</string>
+    <string name="adj_vibrance">Vibração</string>
+    <string name="adj_saturation">Saturação</string>
+    <string name="adj_auto_wb">Balanço de Branco Auto</string>
+    <string name="adj_wb_eyedropper">Conta-gotas</string>
+    <string name="adj_bw_mode">Preto e Branco</string>
+
+    <!-- HSL -->
+    <string name="hsl_hue">Matiz</string>
+    <string name="hsl_saturation">Saturação</string>
+    <string name="hsl_luminance">Luminância</string>
+    <string name="hsl_red">Vermelho</string>
+    <string name="hsl_orange">Laranja</string>
+    <string name="hsl_yellow">Amarelo</string>
+    <string name="hsl_green">Verde</string>
+    <string name="hsl_aqua">Ciano</string>
+    <string name="hsl_blue">Azul</string>
+    <string name="hsl_purple">Roxo</string>
+    <string name="hsl_magenta">Magenta</string>
+
+    <!-- Curves -->
+    <string name="curve_master">RGB</string>
+    <string name="curve_red">Vermelho</string>
+    <string name="curve_green">Verde</string>
+    <string name="curve_blue">Azul</string>
+
+    <!-- Color Grading -->
+    <string name="grading_shadows">Sombras</string>
+    <string name="grading_midtones">Meios-tons</string>
+    <string name="grading_highlights">Realces</string>
+    <string name="grading_global">Global</string>
+    <string name="grading_blending">Mesclagem</string>
+    <string name="grading_balance">Equilíbrio</string>
+
+    <!-- Effects -->
+    <string name="effect_texture">Textura</string>
+    <string name="effect_clarity">Claridade</string>
+    <string name="effect_dehaze">Desembaçar</string>
+    <string name="effect_vignette_amount">Vinheta</string>
+    <string name="effect_vignette_midpoint">Ponto médio</string>
+    <string name="effect_vignette_roundness">Arredondamento</string>
+    <string name="effect_vignette_feather">Difusão</string>
+    <string name="effect_vignette_highlights">Realces vinheta</string>
+    <string name="effect_grain_amount">Granulação</string>
+    <string name="effect_grain_size">Tamanho do grão</string>
+    <string name="effect_grain_roughness">Aspereza</string>
+    <string name="effect_matte">Efeito Matte</string>
+    <string name="effect_soft_glow">Brilho Suave</string>
+
+    <!-- Detail -->
+    <string name="detail_sharpening">Nitidez</string>
+    <string name="detail_radius">Raio</string>
+    <string name="detail_enhancement">Detalhe</string>
+    <string name="detail_masking">Máscara de nitidez</string>
+    <string name="detail_lum_nr">Redução ruído luminância</string>
+    <string name="detail_color_nr">Redução ruído cor</string>
+
+    <!-- Geometry & Crop -->
+    <string name="geo_straighten">Nivelamento</string>
+    <string name="geo_vertical">Perspectiva vertical</string>
+    <string name="geo_horizontal">Perspectiva horizontal</string>
+    <string name="crop_rotate_left">Girar -90°</string>
+    <string name="crop_rotate_right">Girar +90°</string>
+    <string name="crop_flip_h">Espelhar H</string>
+    <string name="crop_flip_v">Espelhar V</string>
+
+    <!-- Masks -->
+    <string name="mask_add_linear">Gradiente Linear</string>
+    <string name="mask_add_radial">Gradiente Radial</string>
+    <string name="mask_add_brush">Pincel Manual</string>
+    <string name="mask_add_luminance">Faixa de Luminância</string>
+    <string name="mask_add_color">Faixa de Cor</string>
+    <string name="mask_overlay">Mostrar sobreposição</string>
+    <string name="mask_invert">Inverter</string>
+    <string name="mask_opacity">Opacidade</string>
+    <string name="mask_brush_size">Tamanho do pincel</string>
+    <string name="mask_brush_eraser">Borracha</string>
+
+    <!-- Presets -->
+    <string name="presets_title">Predefinições</string>
+    <string name="preset_intensity">Intensidade</string>
+    <string name="preset_create_custom">Criar predefinição</string>
+    <string name="preset_import_json">Importar JSON</string>
+    <string name="preset_export_json">Exportar JSON</string>
+    <string name="preset_custom_category">Personalizadas</string>
+
+    <!-- Export -->
+    <string name="export_title">Exportar Fotografia</string>
+    <string name="export_format">Formato</string>
+    <string name="export_quality">Qualidade de compressão</string>
+    <string name="export_resolution">Resolução</string>
+    <string name="export_res_original">Original</string>
+    <string name="export_filename">Nome do arquivo</string>
+    <string name="export_preserve_exif">Preservar metadados EXIF</string>
+    <string name="export_strip_gps">Remover localização GPS</string>
+    <string name="export_watermark">Marca d\'água personalizada</string>
+    <string name="export_watermark_hint">Ex.: © Seu Nome</string>
+    <string name="export_save_gallery">Salvar na Galeria</string>
+    <string name="export_share">Compartilhar</string>
+    <string name="export_success">Fotografia exportada com sucesso!</string>
+    <string name="export_error">Falha ao exportar a fotografia.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Configurações</string>
+    <string name="settings_appearance">Aparência</string>
+    <string name="settings_theme">Tema</string>
+    <string name="theme_dark">Escuro</string>
+    <string name="theme_light">Claro</string>
+    <string name="theme_system">Sistema</string>
+    <string name="settings_performance">Desempenho e Motor</string>
+    <string name="settings_preview_quality">Qualidade da pré-visualização</string>
+    <string name="settings_gpu_accel">Aceleração por GPU (RuntimeShader)</string>
+    <string name="settings_haptics">Feedback tátil</string>
+    <string name="settings_auto_save">Salvamento automático de projetos</string>
+    <string name="settings_export_defaults">Padrões de Exportação</string>
+    <string name="settings_storage">Armazenamento e Cache</string>
+    <string name="settings_clear_cache">Limpar cache de miniaturas</string>
+    <string name="settings_backup_presets">Backup de predefinições personalizadas</string>
+    <string name="settings_restore_presets">Restaurar predefinições (JSON)</string>
+    <string name="settings_reset_prefs">Redefinir preferências</string>
+    <string name="settings_about">Sobre o PH Studio</string>
+    <string name="settings_privacy_title">Privacidade 100% Offline</string>
+    <string name="settings_privacy_desc">O PH Studio opera integralmente no seu dispositivo. Nenhuma foto, ajuste ou dado pessoal é enviado para servidores externos.</string>
+
+    <!-- Errors & Messages -->
+    <string name="error_image_load">Não foi possível carregar a imagem. Verifique se o arquivo original ainda existe ou se o formato é suportado.</string>
+    <string name="error_permission_camera">Permissão de câmera necessária para capturar fotografias.</string>
+    <string name="error_invalid_preset">Arquivo de predefinição JSON inválido.</string>
+    <string name="msg_settings_copied">Ajustes copiados para a área de transferência interna.</string>
+    <string name="msg_settings_pasted">Ajustes colados com sucesso.</string>
+    <string name="msg_version_saved">Versão salva com sucesso.</string>
+    <string name="msg_cache_cleared">Cache de miniaturas limpo.</string>
+</resources>

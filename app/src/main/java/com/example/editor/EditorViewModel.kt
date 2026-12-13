@@ -1,0 +1,780 @@
+package com.example.editor
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.core.AppContainer
+import com.example.domain.model.AdjustmentSettings
+import com.example.domain.model.AspectRatioPreset
+import com.example.domain.model.BrushPoint
+import com.example.domain.model.EditHistory
+import com.example.domain.model.EditHistoryEntry
+import com.example.domain.model.ExportSettings
+import com.example.domain.model.MaskLayer
+import com.example.domain.model.MaskType
+import com.example.domain.model.PhotoProject
+import com.example.domain.model.Preset
+import com.example.domain.model.ProjectVersion
+import com.example.domain.model.SyncCategory
+import com.example.export.ExportResult
+import com.example.histogram.HistogramAnalyzer
+import com.example.histogram.HistogramData
+import com.example.imageprocessing.ColorMath
+import com.example.imageprocessing.ImageDecoderUtil
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import kotlin.math.abs
+
+enum class EditorToolCategory(val labelPt: String) {
+    AUTO("Auto"),
+    PRESETS("Predefinições"),
+    LIGHT("Luz"),
+    COLOR("Cor"),
+    CURVES("Curvas"),
+    HSL("Mistura HSL"),
+    COLOR_GRADING("Color Grading"),
+    EFFECTS("Efeitos"),
+    DETAIL("Detalhes"),
+    GEOMETRY("Geometria"),
+    CROP("Corte"),
+    MASKS("Máscaras")
+}
+
+data class ExportUiState(
+    val isExporting: Boolean = false,
+    val progress: Float = 0f,
+    val lastResult: ExportResult? = null,
+    val error: String? = null
+)
+
+data class EditorUiState(
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null,
+    val project: PhotoProject? = null,
+    val adjustments: AdjustmentSettings = AdjustmentSettings(),
+    val basePresetAdjustments: AdjustmentSettings? = null,
+    val originalBitmap: Bitmap? = null,
+    val processedBitmap: Bitmap? = null,
+    val isRendering: Boolean = false,
+    val histogram: HistogramData = HistogramData(),
+    val showHistogram: Boolean = false,
+    val isSplitCompare: Boolean = false,
+    val isHoldingOriginal: Boolean = false,
+    val isFullScreen: Boolean = false,
+    val isEyedropperActive: Boolean = false,
+    val selectedTool: EditorToolCategory = EditorToolCategory.LIGHT,
+    val history: EditHistory = EditHistory(),
+    val versions: List<ProjectVersion> = emptyList(),
+    val presets: List<Preset> = emptyList(),
+    val presetThumbnails: Map<String, Bitmap> = emptyMap(),
+    val selectedMaskId: String? = null,
+    val showMaskOverlay: Boolean = true,
+    val brushSize: Float = 0.08f,
+    val isBrushEraser: Boolean = false,
+    val hapticFeedbackEnabled: Boolean = true,
+    val exportState: ExportUiState = ExportUiState(),
+    val toastMessage: String? = null
+)
+
+class EditorViewModel(
+    private val projectId: String,
+    private val container: AppContainer
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(EditorUiState())
+    val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
+
+    val copiedAdjustments: StateFlow<AdjustmentSettings?> = container.copiedAdjustments
+
+    private var fastSourceBitmap: Bitmap? = null
+    private var highResSourceBitmap: Bitmap? = null
+    private var presetSourceBitmap: Bitmap? = null
+    private var renderJob: Job? = null
+    private var persistJob: Job? = null
+    private var exportJob: Job? = null
+    private val thumbCache = LinkedHashMap<String, Bitmap>(32, 0.75f, true)
+
+    init {
+        observePresetsAndVersions()
+        loadProject()
+    }
+
+    private fun observePresetsAndVersions() {
+        viewModelScope.launch {
+            container.presetRepository.allPresets.collect { list ->
+                _uiState.update { it.copy(presets = list) }
+            }
+        }
+        viewModelScope.launch {
+            container.projectRepository.observeVersions(projectId).collect { list ->
+                _uiState.update { it.copy(versions = list) }
+            }
+        }
+        viewModelScope.launch {
+            container.preferencesRepository.preferences.collect { prefs ->
+                _uiState.update { it.copy(hapticFeedbackEnabled = prefs.hapticFeedbackEnabled) }
+            }
+        }
+    }
+
+    private fun loadProject() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val project = container.projectRepository.getProject(projectId)
+            if (project == null) {
+                _uiState.update {
+                    it.copy(isLoading = false, errorMessage = "Projeto não encontrado.")
+                }
+                return@launch
+            }
+
+            val prefs = container.preferencesRepository.preferences.first()
+            val uri = Uri.parse(project.original.uriString)
+
+            val highRes = withContext(Dispatchers.IO) {
+                ImageDecoderUtil.decodeBitmap(container.appContext, uri, prefs.previewQuality.maxLongEdgePx)
+            }
+            if (highRes == null) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Não foi possível carregar a imagem original. Verifique se o arquivo ainda existe."
+                    )
+                }
+                return@launch
+            }
+
+            val fast = withContext(Dispatchers.Default) {
+                scaleDownForMaxEdge(highRes, 640)
+            }
+            val thumbSrc = withContext(Dispatchers.Default) {
+                scaleDownForMaxEdge(fast, 136)
+            }
+
+            highResSourceBitmap = highRes
+            fastSourceBitmap = fast
+            presetSourceBitmap = thumbSrc
+
+            val initialHistory = EditHistory(
+                entries = listOf(EditHistoryEntry("Estado inicial", adjustments = project.adjustments)),
+                currentIndex = 0
+            )
+
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    project = project,
+                    adjustments = project.adjustments,
+                    originalBitmap = highRes,
+                    history = initialHistory,
+                    selectedMaskId = project.adjustments.masks.layers.firstOrNull()?.id
+                )
+            }
+
+            triggerRender(project.adjustments, interactive = false)
+        }
+    }
+
+    fun selectTool(tool: EditorToolCategory) {
+        _uiState.update {
+            it.copy(
+                selectedTool = tool,
+                isEyedropperActive = if (tool != EditorToolCategory.COLOR) false else it.isEyedropperActive
+            )
+        }
+        // Re-render when entering/leaving Crop (crop shows full uncropped canvas with crop handles)
+        // or Masks (mask overlay toggle)
+        triggerRender(_uiState.value.adjustments, interactive = false)
+    }
+
+    fun updateAdjustmentsInteractive(transform: (AdjustmentSettings) -> AdjustmentSettings) {
+        val next = transform(_uiState.value.adjustments)
+        _uiState.update { it.copy(adjustments = next) }
+        triggerRender(next, interactive = true)
+    }
+
+    fun commitAdjustment(label: String, transform: ((AdjustmentSettings) -> AdjustmentSettings)? = null) {
+        val next = if (transform != null) transform(_uiState.value.adjustments) else _uiState.value.adjustments
+        pushHistory(label, next)
+        triggerRender(next, interactive = false)
+        schedulePersist(next)
+    }
+
+    private fun pushHistory(label: String, settings: AdjustmentSettings) {
+        _uiState.update { state ->
+            val currentList = state.history.entries.take(state.history.currentIndex + 1)
+            if (currentList.lastOrNull()?.adjustments == settings) {
+                return@update state.copy(adjustments = settings)
+            }
+            val updated = (currentList + EditHistoryEntry(label = label, adjustments = settings)).takeLast(40)
+            state.copy(
+                adjustments = settings,
+                history = EditHistory(entries = updated, currentIndex = updated.lastIndex)
+            )
+        }
+    }
+
+    fun undo() {
+        val hist = _uiState.value.history
+        if (!hist.canUndo) return
+        val newIdx = hist.currentIndex - 1
+        val target = hist.entries[newIdx].adjustments
+        _uiState.update {
+            it.copy(
+                adjustments = target,
+                history = hist.copy(currentIndex = newIdx)
+            )
+        }
+        triggerRender(target, interactive = false)
+        schedulePersist(target)
+    }
+
+    fun redo() {
+        val hist = _uiState.value.history
+        if (!hist.canRedo) return
+        val newIdx = hist.currentIndex + 1
+        val target = hist.entries[newIdx].adjustments
+        _uiState.update {
+            it.copy(
+                adjustments = target,
+                history = hist.copy(currentIndex = newIdx)
+            )
+        }
+        triggerRender(target, interactive = false)
+        schedulePersist(target)
+    }
+
+    fun jumpToHistory(index: Int) {
+        val hist = _uiState.value.history
+        if (index !in hist.entries.indices) return
+        val target = hist.entries[index].adjustments
+        _uiState.update {
+            it.copy(
+                adjustments = target,
+                history = hist.copy(currentIndex = index)
+            )
+        }
+        triggerRender(target, interactive = false)
+        schedulePersist(target)
+    }
+
+    fun resetAll() {
+        val neutral = AdjustmentSettings()
+        _uiState.update { it.copy(basePresetAdjustments = null, selectedMaskId = null) }
+        pushHistory("Restaurar original", neutral)
+        triggerRender(neutral, interactive = false)
+        schedulePersist(neutral)
+    }
+
+    fun applyAutoTone() {
+        val src = fastSourceBitmap ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            val autoLight = ColorMath.analyzeAutoTone(src)
+            withContext(Dispatchers.Main) {
+                commitAdjustment("Ajuste Tonal Auto") { it.copy(light = autoLight) }
+                postToast("Ajuste tonal automático aplicado.")
+            }
+        }
+    }
+
+    fun applyAutoWhiteBalance() {
+        val src = fastSourceBitmap ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            val (temp, tint) = ColorMath.analyzeAutoWhiteBalance(src)
+            withContext(Dispatchers.Main) {
+                commitAdjustment("Balanço de Branco Auto") {
+                    it.copy(color = it.color.copy(temperature = temp, tint = tint))
+                }
+                postToast("Balanço de branco automático aplicado.")
+            }
+        }
+    }
+
+    fun applyFullAutoEnhance() {
+        val src = fastSourceBitmap ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            val autoLight = ColorMath.analyzeAutoTone(src)
+            val (temp, tint) = ColorMath.analyzeAutoWhiteBalance(src)
+            withContext(Dispatchers.Main) {
+                commitAdjustment("Melhoria Automática") { current ->
+                    current.copy(
+                        light = autoLight,
+                        color = current.color.copy(
+                            temperature = temp,
+                            tint = tint,
+                            vibrance = 14f
+                        ),
+                        effects = current.effects.copy(clarity = 10f),
+                        detail = current.detail.copy(sharpening = 18f)
+                    )
+                }
+                postToast("Melhoria automática concluída.")
+            }
+        }
+    }
+
+    fun toggleEyedropper() {
+        _uiState.update { it.copy(isEyedropperActive = !it.isEyedropperActive) }
+    }
+
+    fun sampleWhiteBalanceAt(normalizedX: Float, normalizedY: Float) {
+        val bmp = highResSourceBitmap ?: return
+        val px = (normalizedX.coerceIn(0f, 1f) * (bmp.width - 1)).toInt()
+        val py = (normalizedY.coerceIn(0f, 1f) * (bmp.height - 1)).toInt()
+        // Sample 5x5 average around tap point for stable neutral pick
+        var sumR = 0f
+        var sumG = 0f
+        var sumB = 0f
+        var count = 0
+        for (dy in -2..2) {
+            for (dx in -2..2) {
+                val sx = (px + dx).coerceIn(0, bmp.width - 1)
+                val sy = (py + dy).coerceIn(0, bmp.height - 1)
+                val c = bmp.getPixel(sx, sy)
+                sumR += ((c shr 16) and 0xFF) / 255f
+                sumG += ((c shr 8) and 0xFF) / 255f
+                sumB += (c and 0xFF) / 255f
+                count++
+            }
+        }
+        val (temp, tint) = ColorMath.computeNeutralizingWb(sumR / count, sumG / count, sumB / count, 0.9f)
+        _uiState.update { it.copy(isEyedropperActive = false) }
+        commitAdjustment("Conta-gotas WB") {
+            it.copy(color = it.color.copy(temperature = temp, tint = tint))
+        }
+        postToast("Ponto neutro aplicado ao balanço de branco.")
+    }
+
+    fun applyPreset(preset: Preset) {
+        val current = _uiState.value.adjustments
+        val base = current.applySelectedCategories(preset.adjustments, preset.includedCategories)
+            .copy(
+                appliedPresetId = preset.id,
+                presetIntensity = 100f
+            )
+        _uiState.update { it.copy(basePresetAdjustments = preset.adjustments) }
+        pushHistory("Predefinição: ${preset.name}", base)
+        triggerRender(base, interactive = false)
+        schedulePersist(base)
+    }
+
+    fun updatePresetIntensityInteractive(intensityPercent: Float) {
+        val basePreset = _uiState.value.basePresetAdjustments ?: run {
+            val activeId = _uiState.value.adjustments.appliedPresetId
+            _uiState.value.presets.find { it.id == activeId }?.adjustments
+        } ?: return
+
+        val scaled = basePreset.scaledForPreset(intensityPercent)
+        val current = _uiState.value.adjustments
+        val merged = current.copy(
+            light = scaled.light,
+            color = scaled.color,
+            curves = scaled.curves,
+            hsl = scaled.hsl,
+            colorGrading = scaled.colorGrading,
+            effects = scaled.effects,
+            detail = scaled.detail,
+            presetIntensity = intensityPercent
+        )
+        _uiState.update { it.copy(adjustments = merged, basePresetAdjustments = basePreset) }
+        triggerRender(merged, interactive = true)
+    }
+
+    fun requestPresetThumbnails(presets: List<Preset>) {
+        val src = presetSourceBitmap ?: return
+        val missing = presets.filter { !thumbCache.containsKey(it.id) }.take(12)
+        if (missing.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.Default) {
+            val newlyRendered = mutableMapOf<String, Bitmap>()
+            for (preset in missing) {
+                if (thumbCache.containsKey(preset.id)) continue
+                val rendered = container.engine.processBitmap(
+                    source = src,
+                    settings = preset.adjustments,
+                    applyCropAndGeometry = false
+                )
+                newlyRendered[preset.id] = rendered
+            }
+            if (newlyRendered.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    thumbCache.putAll(newlyRendered)
+                    _uiState.update { it.copy(presetThumbnails = thumbCache.toMap()) }
+                }
+            }
+        }
+    }
+
+    fun saveCustomPreset(name: String, description: String, categoryName: String?, categories: Set<SyncCategory>) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            container.presetRepository.createCustomPreset(
+                name = name,
+                description = description,
+                customCategoryName = categoryName,
+                adjustments = _uiState.value.adjustments,
+                includedCategories = categories
+            )
+            postToast("Predefinição \"$name\" salva.")
+        }
+    }
+
+    fun setAspectRatioPreset(preset: AspectRatioPreset) {
+        val bmp = highResSourceBitmap ?: return
+        val imgAspect = bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f)
+        val targetRatio = preset.ratio
+        if (targetRatio == null) {
+            commitAdjustment("Proporção ${preset.labelPt}") {
+                it.copy(
+                    crop = it.crop.copy(
+                        left = 0f,
+                        top = 0f,
+                        right = 1f,
+                        bottom = 1f,
+                        aspectRatioPreset = preset
+                    )
+                )
+            }
+            return
+        }
+        val (cropW, cropH) = if (targetRatio > imgAspect) {
+            1f to (imgAspect / targetRatio).coerceIn(0.1f, 1f)
+        } else {
+            (targetRatio / imgAspect).coerceIn(0.1f, 1f) to 1f
+        }
+        val left = (1f - cropW) * 0.5f
+        val top = (1f - cropH) * 0.5f
+        commitAdjustment("Proporção ${preset.labelPt}") {
+            it.copy(
+                crop = it.crop.copy(
+                    left = left,
+                    top = top,
+                    right = left + cropW,
+                    bottom = top + cropH,
+                    aspectRatioPreset = preset
+                )
+            )
+        }
+    }
+
+    fun addMask(type: MaskType) {
+        val count = _uiState.value.adjustments.masks.layers.size + 1
+        val label = when (type) {
+            MaskType.LINEAR_GRADIENT -> "Gradiente Linear $count"
+            MaskType.RADIAL_GRADIENT -> "Gradiente Radial $count"
+            MaskType.BRUSH -> "Pincel $count"
+            MaskType.LUMINANCE_RANGE -> "Luminância $count"
+            MaskType.COLOR_RANGE -> "Faixa de Cor $count"
+        }
+        val layer = MaskLayer(id = UUID.randomUUID().toString(), name = label, type = type)
+        _uiState.update { it.copy(selectedMaskId = layer.id, showMaskOverlay = true) }
+        commitAdjustment("Nova máscara: $label") { adj ->
+            adj.copy(masks = adj.masks.copy(layers = adj.masks.layers + layer))
+        }
+    }
+
+    fun selectMask(maskId: String?) {
+        _uiState.update { it.copy(selectedMaskId = maskId) }
+        triggerRender(_uiState.value.adjustments, interactive = false)
+    }
+
+    fun toggleMaskOverlay() {
+        _uiState.update { it.copy(showMaskOverlay = !it.showMaskOverlay) }
+        triggerRender(_uiState.value.adjustments, interactive = false)
+    }
+
+    fun setBrushSize(size: Float) {
+        _uiState.update { it.copy(brushSize = size.coerceIn(0.02f, 0.25f)) }
+    }
+
+    fun setBrushEraser(isEraser: Boolean) {
+        _uiState.update { it.copy(isBrushEraser = isEraser) }
+    }
+
+    fun addBrushStrokePoint(nx: Float, ny: Float) {
+        val activeId = _uiState.value.selectedMaskId ?: return
+        val state = _uiState.value
+        val point = BrushPoint(
+            x = nx.coerceIn(0f, 1f),
+            y = ny.coerceIn(0f, 1f),
+            radius = state.brushSize,
+            feather = 0.55f,
+            isEraser = state.isBrushEraser
+        )
+        updateAdjustmentsInteractive { adj ->
+            adj.copy(
+                masks = adj.masks.copy(
+                    layers = adj.masks.layers.map { layer ->
+                        if (layer.id == activeId && layer.type == MaskType.BRUSH) {
+                            layer.copy(brushPoints = (layer.brushPoints + point).takeLast(220))
+                        } else layer
+                    }
+                )
+            )
+        }
+    }
+
+    fun updateMaskLayer(maskId: String, interactive: Boolean, transform: (MaskLayer) -> MaskLayer) {
+        val updater: (AdjustmentSettings) -> AdjustmentSettings = { adj ->
+            adj.copy(
+                masks = adj.masks.copy(
+                    layers = adj.masks.layers.map { if (it.id == maskId) transform(it) else it }
+                )
+            )
+        }
+        if (interactive) updateAdjustmentsInteractive(updater) else commitAdjustment("Ajuste de máscara", updater)
+    }
+
+    fun duplicateMask(maskId: String) {
+        val target = _uiState.value.adjustments.masks.layers.find { it.id == maskId } ?: return
+        val copy = target.copy(id = UUID.randomUUID().toString(), name = "${target.name} (Cópia)")
+        _uiState.update { it.copy(selectedMaskId = copy.id) }
+        commitAdjustment("Duplicar máscara") { adj ->
+            adj.copy(masks = adj.masks.copy(layers = adj.masks.layers + copy))
+        }
+    }
+
+    fun deleteMask(maskId: String) {
+        val remaining = _uiState.value.adjustments.masks.layers.filterNot { it.id == maskId }
+        _uiState.update { it.copy(selectedMaskId = remaining.lastOrNull()?.id) }
+        commitAdjustment("Remover máscara") { adj ->
+            adj.copy(masks = adj.masks.copy(layers = remaining))
+        }
+    }
+
+    fun toggleSplitCompare() {
+        _uiState.update { it.copy(isSplitCompare = !it.isSplitCompare) }
+    }
+
+    fun setHoldingOriginal(holding: Boolean) {
+        _uiState.update { it.copy(isHoldingOriginal = holding) }
+    }
+
+    fun toggleHistogram() {
+        _uiState.update { it.copy(showHistogram = !it.showHistogram) }
+    }
+
+    fun toggleFullScreen() {
+        _uiState.update { it.copy(isFullScreen = !it.isFullScreen) }
+    }
+
+    fun copyCurrentSettings() {
+        container.copyAdjustments(_uiState.value.adjustments)
+        postToast("Ajustes copiados.")
+    }
+
+    fun pasteSettings() {
+        val copied = container.copiedAdjustments.value ?: return
+        commitAdjustment("Colar ajustes") { copied }
+        postToast("Ajustes colados com sucesso.")
+    }
+
+    fun saveProjectVersion(name: String) {
+        viewModelScope.launch {
+            container.projectRepository.saveVersion(projectId, name, _uiState.value.adjustments)
+            postToast("Versão \"$name\" salva.")
+        }
+    }
+
+    fun restoreProjectVersion(version: ProjectVersion) {
+        commitAdjustment("Versão: ${version.name}") { version.adjustments }
+        postToast("Versão \"${version.name}\" restaurada.")
+    }
+
+    fun deleteProjectVersion(versionId: String) {
+        viewModelScope.launch {
+            container.projectRepository.deleteVersion(versionId)
+        }
+    }
+
+    fun exportToGallery(settings: ExportSettings) {
+        val project = _uiState.value.project ?: return
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            _uiState.update { it.copy(exportState = ExportUiState(isExporting = true, progress = 0.05f)) }
+            try {
+                val res = container.imageExporter.exportToGallery(
+                    project = project,
+                    adjustments = _uiState.value.adjustments,
+                    settings = settings
+                ) { p ->
+                    _uiState.update { it.copy(exportState = it.exportState.copy(progress = p)) }
+                }
+                res.onSuccess { result ->
+                    _uiState.update {
+                        it.copy(
+                            exportState = ExportUiState(isExporting = false, progress = 1f, lastResult = result),
+                            toastMessage = "Exportada em Pictures/PH Studio (${result.width}×${result.height})"
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(exportState = ExportUiState(isExporting = false, error = err.localizedMessage ?: "Erro na exportação"))
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(exportState = ExportUiState(isExporting = false, error = "Exportação cancelada.")) }
+            }
+        }
+    }
+
+    fun exportForShare(settings: ExportSettings, onReady: (ExportResult) -> Unit) {
+        val project = _uiState.value.project ?: return
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            _uiState.update { it.copy(exportState = ExportUiState(isExporting = true, progress = 0.05f)) }
+            try {
+                val res = container.imageExporter.exportToShareUri(
+                    project = project,
+                    adjustments = _uiState.value.adjustments,
+                    settings = settings
+                ) { p ->
+                    _uiState.update { it.copy(exportState = it.exportState.copy(progress = p)) }
+                }
+                res.onSuccess { result ->
+                    _uiState.update { it.copy(exportState = ExportUiState(isExporting = false, progress = 1f, lastResult = result)) }
+                    onReady(result)
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(exportState = ExportUiState(isExporting = false, error = err.localizedMessage ?: "Erro ao preparar compartilhamento"))
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(exportState = ExportUiState(isExporting = false)) }
+            }
+        }
+    }
+
+    fun exportToCustomLocation(settings: ExportSettings, uri: Uri) {
+        val project = _uiState.value.project ?: return
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            _uiState.update { it.copy(exportState = ExportUiState(isExporting = true, progress = 0.05f)) }
+            try {
+                val res = container.imageExporter.exportToCustomUri(
+                    project = project,
+                    adjustments = _uiState.value.adjustments,
+                    settings = settings,
+                    destinationUri = uri
+                ) { p ->
+                    _uiState.update { it.copy(exportState = it.exportState.copy(progress = p)) }
+                }
+                res.onSuccess { result ->
+                    _uiState.update {
+                        it.copy(
+                            exportState = ExportUiState(isExporting = false, progress = 1f, lastResult = result),
+                            toastMessage = "Fotografia salva no destino escolhido (${result.width}×${result.height})."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(exportState = ExportUiState(isExporting = false, error = err.localizedMessage ?: "Erro ao salvar"))
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(exportState = ExportUiState(isExporting = false)) }
+            }
+        }
+    }
+
+    fun cancelExport() {
+        exportJob?.cancel()
+    }
+
+    fun resetExportState() {
+        _uiState.update { it.copy(exportState = ExportUiState()) }
+    }
+
+    fun postToast(message: String) {
+        _uiState.update { it.copy(toastMessage = message) }
+    }
+
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun saveNowSync() {
+        val current = _uiState.value.adjustments
+        viewModelScope.launch {
+            container.projectRepository.saveAdjustments(projectId, current, regenerateThumbnail = true)
+        }
+    }
+
+    private fun triggerRender(settings: AdjustmentSettings, interactive: Boolean) {
+        renderJob?.cancel()
+        renderJob = viewModelScope.launch {
+            val state = _uiState.value
+            val applyCrop = state.selectedTool != EditorToolCategory.CROP
+            val overlayMaskId = if (state.selectedTool == EditorToolCategory.MASKS && state.showMaskOverlay) {
+                state.selectedMaskId
+            } else null
+
+            if (interactive) {
+                // Fast responsive pass while dragging
+                val fastSrc = fastSourceBitmap ?: return@launch
+                val fastOut = container.engine.processBitmap(fastSrc, settings, applyCrop, overlayMaskId)
+                _uiState.update { it.copy(processedBitmap = fastOut, isRendering = true) }
+                // Progressive refinement pass after brief settle
+                delay(180)
+            }
+
+            val hqSrc = highResSourceBitmap ?: return@launch
+            _uiState.update { it.copy(isRendering = true) }
+            val hqOut = container.engine.processBitmap(hqSrc, settings, applyCrop, overlayMaskId)
+            val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqOut) }
+            _uiState.update {
+                it.copy(
+                    processedBitmap = hqOut,
+                    histogram = hist,
+                    isRendering = false
+                )
+            }
+        }
+    }
+
+    private fun schedulePersist(settings: AdjustmentSettings) {
+        persistJob?.cancel()
+        persistJob = viewModelScope.launch {
+            val prefs = container.preferencesRepository.preferences.first()
+            if (!prefs.autoSaveEnabled) return@launch
+            delay(450)
+            container.projectRepository.saveAdjustments(projectId, settings, regenerateThumbnail = true)
+        }
+    }
+
+    private fun scaleDownForMaxEdge(src: Bitmap, maxEdge: Int): Bitmap {
+        val longEdge = maxOf(src.width, src.height)
+        if (longEdge <= maxEdge) return src.copy(Bitmap.Config.ARGB_8888, false)
+        val ratio = maxEdge.toFloat() / longEdge.toFloat()
+        val w = (src.width * ratio).toInt().coerceAtLeast(1)
+        val h = (src.height * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(src, w, h, true)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        renderJob?.cancel()
+        exportJob?.cancel()
+    }
+
+    companion object {
+        fun factory(projectId: String, container: AppContainer): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    EditorViewModel(projectId, container) as T
+            }
+    }
+}

@@ -1,0 +1,505 @@
+package com.example.editor
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.model.ApplicationPreferences
+import com.example.domain.model.EditHistory
+import com.example.domain.model.ExportFormat
+import com.example.domain.model.ExportSettings
+import com.example.domain.model.PhotoProject
+import com.example.domain.model.ProjectVersion
+import com.example.domain.model.ResolutionPreset
+import com.example.domain.model.SyncCategory
+import com.example.ui.theme.NumericReadoutStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExportBottomSheet(
+    project: PhotoProject,
+    defaults: ApplicationPreferences,
+    exportState: ExportUiState,
+    onExportToGallery: (ExportSettings) -> Unit,
+    onExportForShare: (ExportSettings, (Intent) -> Unit) -> Unit,
+    onExportToCustomUri: (ExportSettings, android.net.Uri) -> Unit,
+    onCancelExport: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val defaultBaseName = remember(project.original.displayName) {
+        "${project.original.displayName.substringBeforeLast('.')}_PHStudio"
+    }
+
+    var settings by remember {
+        mutableStateOf(
+            ExportSettings(
+                format = defaults.defaultExportFormat,
+                quality = defaults.defaultExportQuality,
+                resolutionPreset = defaults.defaultExportResolution,
+                filename = defaultBaseName,
+                preserveExif = defaults.preserveExifByDefault,
+                stripGps = defaults.stripGpsByDefault
+            )
+        )
+    }
+
+    val createDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(settings.format.mimeType)
+    ) { uri ->
+        if (uri != null) {
+            onExportToCustomUri(settings, uri)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!exportState.isExporting) onDismiss() },
+        containerColor = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(stringResource(R.string.export_title), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Original: ${project.original.width}×${project.original.height} px • sRGB",
+                        style = NumericReadoutStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onDismiss, enabled = !exportState.isExporting) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            OutlinedTextField(
+                value = settings.filename,
+                onValueChange = { settings = settings.copy(filename = it) },
+                label = { Text(stringResource(R.string.export_filename)) },
+                suffix = { Text(".${settings.format.extension}", style = NumericReadoutStyle) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Format
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.export_format), style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = settings.format == fmt,
+                            onClick = { settings = settings.copy(format = fmt) },
+                            label = { Text(fmt.label) }
+                        )
+                    }
+                }
+            }
+
+            // Quality
+            if (settings.format != ExportFormat.PNG) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(stringResource(R.string.export_quality), style = MaterialTheme.typography.labelLarge)
+                        Text("${settings.quality}%", style = NumericReadoutStyle, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = settings.quality.toFloat(),
+                        onValueChange = { settings = settings.copy(quality = it.toInt()) },
+                        valueRange = 40f..100f
+                    )
+                }
+            }
+
+            // Resolution
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.export_resolution), style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(ResolutionPreset.ORIGINAL, ResolutionPreset.PX_3840, ResolutionPreset.PX_2160).forEach { res ->
+                        FilterChip(
+                            selected = settings.resolutionPreset == res,
+                            onClick = { settings = settings.copy(resolutionPreset = res) },
+                            label = { Text(if (res == ResolutionPreset.ORIGINAL) "Original" else "${res.maxLongEdgePx}px") }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(ResolutionPreset.PX_1440, ResolutionPreset.PX_1080, ResolutionPreset.CUSTOM).forEach { res ->
+                        FilterChip(
+                            selected = settings.resolutionPreset == res,
+                            onClick = { settings = settings.copy(resolutionPreset = res) },
+                            label = { Text(if (res == ResolutionPreset.CUSTOM) "Personalizada" else "${res.maxLongEdgePx}px") }
+                        )
+                    }
+                }
+                if (settings.resolutionPreset == ResolutionPreset.CUSTOM) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Lado maior máximo", style = MaterialTheme.typography.bodySmall)
+                        Text("${settings.customMaxLongEdgePx} px", style = NumericReadoutStyle, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = settings.customMaxLongEdgePx.toFloat(),
+                        onValueChange = { settings = settings.copy(customMaxLongEdgePx = it.toInt()) },
+                        valueRange = 512f..6000f
+                    )
+                }
+            }
+
+            // EXIF & GPS
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(stringResource(R.string.export_preserve_exif), style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = settings.preserveExif,
+                    onCheckedChange = { settings = settings.copy(preserveExif = it) }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(stringResource(R.string.export_strip_gps), style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = settings.stripGps,
+                    onCheckedChange = { settings = settings.copy(stripGps = it) }
+                )
+            }
+
+            // Optional Watermark
+            OutlinedTextField(
+                value = settings.watermarkText,
+                onValueChange = { settings = settings.copy(watermarkText = it) },
+                label = { Text(stringResource(R.string.export_watermark)) },
+                placeholder = { Text(stringResource(R.string.export_watermark_hint)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Progress & error
+            if (exportState.isExporting) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Renderizando em alta resolução…", style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = onCancelExport) { Text(stringResource(R.string.action_cancel)) }
+                    }
+                    LinearProgressIndicator(
+                        progress = { exportState.progress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            exportState.error?.let { err ->
+                Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+
+            exportState.lastResult?.let { res ->
+                Text(
+                    text = "Concluído: ${res.displayName} (${res.width}×${res.height} px)",
+                    style = NumericReadoutStyle,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // Primary action buttons
+            Button(
+                onClick = { onExportToGallery(settings) },
+                enabled = !exportState.isExporting,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("export_save_gallery_button")
+            ) {
+                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.export_save_gallery))
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        createDocLauncher.launch("${settings.filename}.${settings.format.extension}")
+                    },
+                    enabled = !exportState.isExporting,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Escolher pasta")
+                }
+                OutlinedButton(
+                    onClick = {
+                        onExportForShare(settings) { shareIntent ->
+                            context.startActivity(Intent.createChooser(shareIntent, "Compartilhar fotografia"))
+                        }
+                    },
+                    enabled = !exportState.isExporting,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.export_share))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CreateCustomPresetDialog(
+    onSave: (name: String, description: String, categoryName: String?, categories: Set<SyncCategory>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var categoryName by remember { mutableStateOf("") }
+    var selectedCategories by remember {
+        mutableStateOf(
+            setOf(
+                SyncCategory.LIGHT,
+                SyncCategory.COLOR,
+                SyncCategory.CURVES,
+                SyncCategory.HSL,
+                SyncCategory.COLOR_GRADING,
+                SyncCategory.EFFECTS,
+                SyncCategory.DETAIL
+            )
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.preset_create_custom)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nome da predefinição") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = categoryName,
+                    onValueChange = { categoryName = it },
+                    label = { Text("Categoria personalizada (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Descrição") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Incluir ajustes:", style = MaterialTheme.typography.labelLarge)
+                SyncCategory.entries.forEach { cat ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedCategories = if (cat in selectedCategories) selectedCategories - cat else selectedCategories + cat
+                            }
+                    ) {
+                        Checkbox(
+                            checked = cat in selectedCategories,
+                            onCheckedChange = { checked ->
+                                selectedCategories = if (checked) selectedCategories + cat else selectedCategories - cat
+                            }
+                        )
+                        Text(cat.labelPt, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, description, categoryName.ifBlank { null }, selectedCategories) },
+                enabled = name.isNotBlank() && selectedCategories.isNotEmpty()
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        }
+    )
+}
+
+@Composable
+fun HistoryAndVersionsDialog(
+    history: EditHistory,
+    versions: List<ProjectVersion>,
+    onSelectHistoryIndex: (Int) -> Unit,
+    onSaveVersion: (String) -> Unit,
+    onRestoreVersion: (ProjectVersion) -> Unit,
+    onDeleteVersion: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var versionName by remember { mutableStateOf("") }
+    val fmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Histórico e Versões") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Histórico da sessão", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                LazyColumn(modifier = Modifier.heightIn(max = 160.dp)) {
+                    itemsIndexed(history.entries) { idx, entry ->
+                        val isCurrent = idx == history.currentIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectHistoryIndex(idx) }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = entry.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = fmt.format(Date(entry.timestamp)),
+                                style = NumericReadoutStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Versões salvas do projeto", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = versionName,
+                        onValueChange = { versionName = it },
+                        label = { Text("Nome da versão") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            onSaveVersion(versionName.ifBlank { "Versão ${versions.size + 1}" })
+                            versionName = ""
+                        }
+                    ) {
+                        Text("Salvar")
+                    }
+                }
+                LazyColumn(modifier = Modifier.heightIn(max = 130.dp)) {
+                    items(versions, key = { it.id }) { ver ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onRestoreVersion(ver) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(ver.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(fmt.format(Date(ver.createdAt)), style = NumericReadoutStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { onDeleteVersion(ver.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remover versão", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+        }
+    )
+}
