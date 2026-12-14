@@ -324,6 +324,7 @@ fun EditorScreen(
                         onSetHoldingOriginal = { editorViewModel.setHoldingOriginal(it) },
                         onSampleEyedropper = { x, y -> editorViewModel.sampleWhiteBalanceAt(x, y) },
                         onSampleRawEyedropper = { x, y -> editorViewModel.sampleRawWhiteBalanceAt(x, y) },
+                        onTapAiObject = { x, y -> editorViewModel.selectAiObjectAt(x, y) },
                         onUpdateCropInteractive = { nextCrop ->
                             editorViewModel.updateAdjustmentsInteractive { it.copy(crop = nextCrop) }
                         },
@@ -568,12 +569,20 @@ fun EditorScreen(
                             )
                             EditorToolCategory.MASKS -> MasksToolPanel(
                                 uiState = uiState,
-                                onAddMask = { editorViewModel.addMask(it) },
+                                onAddManualMask = { editorViewModel.addMask(it) },
+                                onCreateAiMask = { editorViewModel.createAiMask(it) },
+                                onToggleAiObjectSelect = { editorViewModel.toggleAiObjectSelectMode() },
+                                onCancelAiMasking = { editorViewModel.cancelAiMasking() },
                                 onSelectMask = { editorViewModel.selectMask(it) },
                                 onToggleOverlay = { editorViewModel.toggleMaskOverlay() },
+                                onSelectOverlayMode = { editorViewModel.setMaskOverlayMode(it) },
+                                onToggleRefinementBrush = { editorViewModel.setRefinementBrushActive(it) },
                                 onBrushSizeChange = { editorViewModel.setBrushSize(it) },
                                 onBrushEraserChange = { editorViewModel.setBrushEraser(it) },
                                 onUpdateMask = { id, interactive, fn -> editorViewModel.updateMaskLayer(id, interactive, fn) },
+                                onAddSubMask = { id, op, subType -> editorViewModel.addCompositeSubMask(id, op, subType) },
+                                onRemoveSubMask = { id, compId -> editorViewModel.removeCompositeSubMask(id, compId) },
+                                onToggleSubMaskInvert = { id, compId -> editorViewModel.toggleCompositeSubMaskInvert(id, compId) },
                                 onDuplicateMask = { editorViewModel.duplicateMask(it) },
                                 onDeleteMask = { editorViewModel.deleteMask(it) }
                             )

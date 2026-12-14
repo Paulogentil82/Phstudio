@@ -72,6 +72,8 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var cacheBytes by remember { mutableLongStateOf(container.projectRepository.getThumbnailCacheSizeBytes()) }
+    var aiMaskCacheBytes by remember { mutableLongStateOf(container.aiMaskStore.getTotalDiskUsageBytes()) }
+    val aiCapabilities = remember { container.aiSegmentationEngine.getModelCapabilitiesStatus() }
     var showPrivacyDialog by remember { mutableStateOf(false) }
 
     val restorePresetsLauncher = rememberLauncherForActivityResult(
@@ -191,6 +193,82 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            item {
+                SettingsSection(title = stringResource(R.string.settings_ai_section)) {
+                    aiCapabilities.forEachIndexed { idx, cap ->
+                        if (idx > 0) {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Text(
+                            text = cap.featureNamePt,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = cap.backendNamePt,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = cap.availabilitySummaryPt,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(10.dp))
+                    val aiMbText = String.format("%.2f MB", aiMaskCacheBytes / (1024f * 1024f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_clear_ai_masks),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Armazenamento local: $aiMbText",
+                                style = NumericReadoutStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val projects = container.projectRepository.allProjects.first()
+                                    val activeIds = buildSet {
+                                        for (proj in projects) {
+                                            addAll(proj.adjustments.masks.allReferencedAiMaskAssetIds())
+                                            for (entry in proj.editHistory.entries) {
+                                                addAll(entry.adjustments.masks.allReferencedAiMaskAssetIds())
+                                            }
+                                            val versions = container.projectRepository.observeVersions(proj.id).first()
+                                            for (v in versions) {
+                                                addAll(v.adjustments.masks.allReferencedAiMaskAssetIds())
+                                            }
+                                        }
+                                    }
+                                    val removed = container.aiMaskStore.pruneOrphans(activeIds)
+                                    aiMaskCacheBytes = container.aiMaskStore.getTotalDiskUsageBytes()
+                                    onShowMessage(
+                                        if (removed > 0) {
+                                            "$removed máscara(s) IA órfã(s) removida(s)."
+                                        } else {
+                                            "Nenhuma máscara IA órfã encontrada."
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_prune_ai_masks_btn")
+                        ) {
+                            Text("Limpar")
+                        }
+                    }
                 }
             }
 

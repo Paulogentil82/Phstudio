@@ -4,9 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import com.example.aimask.AiMaskResolver
 import com.example.domain.model.AdjustmentSettings
 import com.example.domain.model.CropSettings
 import com.example.domain.model.GeometrySettings
+import com.example.domain.model.MaskOverlayMode
 import com.example.lut.LutProcessingEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -32,7 +34,8 @@ import kotlin.math.sin
 class ImageProcessingEngine(
     private val tileSize: Int = DEFAULT_TILE_SIZE,
     private val tilePixelThreshold: Long = DEFAULT_TILE_PIXEL_THRESHOLD,
-    val lutEngine: LutProcessingEngine = LutProcessingEngine()
+    val lutEngine: LutProcessingEngine = LutProcessingEngine(),
+    val aiMaskResolver: AiMaskResolver? = null
 ) {
 
     /**
@@ -44,6 +47,7 @@ class ImageProcessingEngine(
         settings: AdjustmentSettings,
         applyCropAndGeometry: Boolean = true,
         overlayMaskId: String? = null,
+        overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
         strictRequireLut: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): Bitmap = withContext(Dispatchers.Default) {
@@ -61,6 +65,7 @@ class ImageProcessingEngine(
                 source = source,
                 settings = settings,
                 overlayMaskId = overlayMaskId,
+                overlayMode = overlayMode,
                 strictRequireLut = strictRequireLut,
                 checkCancellation = { coroutineContext.ensureActive() },
                 onProgress = onProgress
@@ -86,6 +91,7 @@ class ImageProcessingEngine(
         settings: AdjustmentSettings,
         applyCropAndGeometry: Boolean = true,
         overlayMaskId: String? = null,
+        overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
         strictRequireLut: Boolean = false
     ): Bitmap {
         if (strictRequireLut && !settings.lut.isNeutral() && !lutEngine.isLutResolvable(settings.lut.lutId)) {
@@ -99,6 +105,7 @@ class ImageProcessingEngine(
                 source = source,
                 settings = settings,
                 overlayMaskId = overlayMaskId,
+                overlayMode = overlayMode,
                 strictRequireLut = strictRequireLut,
                 checkCancellation = {},
                 onProgress = null
@@ -116,7 +123,7 @@ class ImageProcessingEngine(
     /**
      * High-bit-depth processing entrypoint for developed RAW [com.example.raw.FloatRgbBuffer]s.
      *
-     * Executes Stages 14–22 (Global adjustments, Tone Curves, HSL, Color Grading, LUTs, Local Masks,
+     * Executes Stages 14–22 (Global adjustments, Tone Curves, HSL, Color Grading, LUTs, Local/AI Masks,
      * Effects, Detail, and lossless rotation/flip/crop) strictly in 32-bit float precision —
      * NEVER quantizing through 8-bit ARGB_8888 so 16-bit PNG/TIFF export preserves full tonal depth.
      */
@@ -125,6 +132,7 @@ class ImageProcessingEngine(
         settings: AdjustmentSettings,
         applyCropAndGeometry: Boolean = true,
         overlayMaskId: String? = null,
+        overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
         strictRequireLut: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): com.example.raw.FloatRgbBuffer = withContext(Dispatchers.Default) {
@@ -133,6 +141,7 @@ class ImageProcessingEngine(
             settings = settings,
             applyCropAndGeometry = applyCropAndGeometry,
             overlayMaskId = overlayMaskId,
+            overlayMode = overlayMode,
             strictRequireLut = strictRequireLut,
             checkCancellation = { coroutineContext.ensureActive() },
             onProgress = onProgress
@@ -144,6 +153,7 @@ class ImageProcessingEngine(
         settings: AdjustmentSettings,
         applyCropAndGeometry: Boolean = true,
         overlayMaskId: String? = null,
+        overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
         strictRequireLut: Boolean = false,
         checkCancellation: () -> Unit = {},
         onProgress: ((Float) -> Unit)? = null
@@ -161,6 +171,7 @@ class ImageProcessingEngine(
                 source = source,
                 settings = settings,
                 overlayMaskId = overlayMaskId,
+                overlayMode = overlayMode,
                 strictRequireLut = strictRequireLut,
                 checkCancellation = checkCancellation,
                 onProgress = onProgress
@@ -195,6 +206,7 @@ class ImageProcessingEngine(
         source: Bitmap,
         settings: AdjustmentSettings,
         overlayMaskId: String?,
+        overlayMode: MaskOverlayMode,
         strictRequireLut: Boolean,
         checkCancellation: () -> Unit,
         noinline onProgress: ((Float) -> Unit)?
@@ -207,7 +219,7 @@ class ImageProcessingEngine(
         val useTiling = totalPixels > tilePixelThreshold
         val step = if (useTiling) tileSize.coerceAtLeast(64) else max(fullW, fullH)
         val halo = if (useTiling) {
-            EffectsProcessor.computeRequiredHalo(settings.effects, settings.detail, fullW, fullH)
+            EffectsProcessor.computeRequiredHalo(settings.effects, settings.detail, fullW, fullH, settings.masks)
         } else 0
 
         // Precompute curve LUTs, gains, and resolve active photographic LUT once for all tiles
@@ -294,7 +306,7 @@ class ImageProcessingEngine(
                     )
                 }
 
-                // Stage 7: Local Masks (global normalized coordinates)
+                // Stage 7: Local & AI Masks (global normalized coordinates)
                 if (!settings.masks.isNeutral() || overlayMaskId != null) {
                     MaskProcessor.applyMasksFloat(
                         rBuf = rBuf,
@@ -307,7 +319,10 @@ class ImageProcessingEngine(
                         fullW = fullW,
                         fullH = fullH,
                         masks = settings.masks,
-                        overlayMaskId = overlayMaskId
+                        overlayMaskId = overlayMaskId,
+                        overlayMode = overlayMode,
+                        aiMaskResolver = aiMaskResolver,
+                        scratchTmp = scratchTmp
                     )
                 }
 
@@ -378,6 +393,7 @@ class ImageProcessingEngine(
         source: com.example.raw.FloatRgbBuffer,
         settings: AdjustmentSettings,
         overlayMaskId: String?,
+        overlayMode: MaskOverlayMode,
         strictRequireLut: Boolean,
         checkCancellation: () -> Unit,
         noinline onProgress: ((Float) -> Unit)?
@@ -390,7 +406,7 @@ class ImageProcessingEngine(
         val useTiling = totalPixels > tilePixelThreshold
         val step = if (useTiling) tileSize.coerceAtLeast(64) else max(fullW, fullH)
         val halo = if (useTiling) {
-            EffectsProcessor.computeRequiredHalo(settings.effects, settings.detail, fullW, fullH)
+            EffectsProcessor.computeRequiredHalo(settings.effects, settings.detail, fullW, fullH, settings.masks)
         } else 0
 
         val prepared = preparePerPixelParams(settings)
@@ -482,7 +498,10 @@ class ImageProcessingEngine(
                         fullW = fullW,
                         fullH = fullH,
                         masks = settings.masks,
-                        overlayMaskId = overlayMaskId
+                        overlayMaskId = overlayMaskId,
+                        overlayMode = overlayMode,
+                        aiMaskResolver = aiMaskResolver,
+                        scratchTmp = scratchTmp
                     )
                 }
 

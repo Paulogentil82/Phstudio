@@ -25,7 +25,8 @@ object EffectsProcessor {
         effects: EffectsSettings,
         detail: DetailSettings,
         fullW: Int,
-        fullH: Int
+        fullH: Int,
+        masks: com.example.domain.model.MaskSettings = com.example.domain.model.MaskSettings()
     ): Int {
         val scale = resolutionScale(fullW, fullH)
         var halo = 0
@@ -37,6 +38,10 @@ object EffectsProcessor {
         if (detail.colorNoiseReduction > 0.5f) halo = max(halo, max(2, (3f * scale).roundToInt()))
         if (detail.sharpening > 0.5f) {
             halo = max(halo, max(1, (detail.sharpeningRadius * scale).roundToInt().coerceIn(1, 10)))
+        }
+        val maxBgBlur = masks.maxBackgroundBlurStrength()
+        if (maxBgBlur > 0.5f) {
+            halo = max(halo, com.example.aimask.BackgroundBlurProcessor.computeBlurRadiusPx(maxBgBlur, fullW, fullH))
         }
         return if (halo > 0) (halo + 2).coerceAtMost(64) else 0
     }

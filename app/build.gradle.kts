@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.phstudio.kxrvmq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.3"
+    versionCode = 5
+    versionName = "1.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -120,6 +120,8 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
+  implementation(libs.mlkit.segmentation.selfie)
+  implementation(libs.mlkit.subject.segmentation)
   // implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)

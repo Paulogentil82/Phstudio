@@ -1,6 +1,8 @@
 package com.example.core
 
 import android.content.Context
+import com.example.aimask.AiMaskStore
+import com.example.aimask.OnDeviceAiSegmentationEngine
 import com.example.data.database.PhStudioDatabase
 import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.LutRepository
@@ -27,7 +29,9 @@ class AppContainer(context: Context) {
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val serializer = AdjustmentJsonSerializer()
     val lutEngine = LutProcessingEngine()
-    val engine = ImageProcessingEngine(lutEngine = lutEngine)
+    val aiMaskStore = AiMaskStore(appContext)
+    val aiSegmentationEngine = OnDeviceAiSegmentationEngine()
+    val engine = ImageProcessingEngine(lutEngine = lutEngine, aiMaskResolver = aiMaskStore)
     val database = PhStudioDatabase.getInstance(appContext)
     val preferencesRepository = PreferencesRepository(appContext)
     val projectRepository = ProjectRepository(

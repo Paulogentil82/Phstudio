@@ -16,7 +16,10 @@ import com.example.domain.model.ExportSettings
 import com.example.domain.model.LutDescriptor
 import com.example.domain.model.LutInterpolationMode
 import com.example.domain.model.LutSettings
+import com.example.domain.model.MaskCompositionOp
 import com.example.domain.model.MaskLayer
+import com.example.domain.model.MaskOverlayMode
+import com.example.domain.model.MaskSubComponent
 import com.example.domain.model.MaskType
 import com.example.domain.model.PhotoProject
 import com.example.domain.model.Preset
@@ -101,6 +104,11 @@ data class EditorUiState(
     val defaultLutInterpolation: LutInterpolationMode = LutInterpolationMode.TETRAHEDRAL,
     val selectedMaskId: String? = null,
     val showMaskOverlay: Boolean = true,
+    val maskOverlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
+    val isAiMaskingInProgress: Boolean = false,
+    val aiMaskingLabel: String? = null,
+    val isAiObjectSelectActive: Boolean = false,
+    val isRefinementBrushActive: Boolean = false,
     val brushSize: Float = 0.08f,
     val isBrushEraser: Boolean = false,
     val hapticFeedbackEnabled: Boolean = true,
@@ -134,6 +142,7 @@ class EditorViewModel(
     private var cachedDevelopedHqFloat: com.example.raw.FloatRgbBuffer? = null
 
     private var renderJob: Job? = null
+    private var aiMaskJob: Job? = null
     private var thumbPersistJob: Job? = null
     private var exportJob: Job? = null
     private var presetThumbJob: Job? = null
@@ -348,7 +357,9 @@ class EditorViewModel(
             it.copy(
                 selectedTool = tool,
                 isEyedropperActive = if (tool != EditorToolCategory.COLOR) false else it.isEyedropperActive,
-                isRawEyedropperActive = if (tool != EditorToolCategory.RAW) false else it.isRawEyedropperActive
+                isRawEyedropperActive = if (tool != EditorToolCategory.RAW) false else it.isRawEyedropperActive,
+                isAiObjectSelectActive = if (tool != EditorToolCategory.MASKS) false else it.isAiObjectSelectActive,
+                isRefinementBrushActive = if (tool != EditorToolCategory.MASKS) false else it.isRefinementBrushActive
             )
         }
         // Re-render when entering/leaving Crop (crop shows full uncropped canvas with crop handles)
@@ -816,27 +827,179 @@ class EditorViewModel(
 
     fun addMask(type: MaskType) {
         val count = _uiState.value.adjustments.masks.layers.size + 1
-        val label = when (type) {
-            MaskType.LINEAR_GRADIENT -> "Gradiente Linear $count"
-            MaskType.RADIAL_GRADIENT -> "Gradiente Radial $count"
-            MaskType.BRUSH -> "Pincel $count"
-            MaskType.LUMINANCE_RANGE -> "Luminância $count"
-            MaskType.COLOR_RANGE -> "Faixa de Cor $count"
-        }
+        val label = "${type.displayLabelPt} $count"
         val layer = MaskLayer(id = UUID.randomUUID().toString(), name = label, type = type)
-        _uiState.update { it.copy(selectedMaskId = layer.id, showMaskOverlay = true) }
+        _uiState.update {
+            it.copy(
+                selectedMaskId = layer.id,
+                showMaskOverlay = true,
+                isAiObjectSelectActive = false,
+                isRefinementBrushActive = false
+            )
+        }
         commitAdjustment("Nova máscara: $label") { adj ->
             adj.copy(masks = adj.masks.copy(layers = adj.masks.layers + layer))
         }
     }
 
+    fun createAiMask(type: MaskType) {
+        val src = highResSourceBitmap ?: _uiState.value.originalBitmap ?: return
+        aiMaskJob?.cancel()
+        val progressLabel = when (type) {
+            MaskType.AI_SUBJECT -> "Detectando assunto principal (IA)..."
+            MaskType.AI_PERSON -> "Detectando pessoa / retrato (IA Offline)..."
+            MaskType.AI_BACKGROUND -> "Segmentando fundo automaticamente..."
+            MaskType.AI_SKY -> "Analisando céu com exclusão de assunto..."
+            else -> "Processando máscara inteligente..."
+        }
+        aiMaskJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAiMaskingInProgress = true,
+                    aiMaskingLabel = progressLabel,
+                    isAiObjectSelectActive = false
+                )
+            }
+            try {
+                val result = when (type) {
+                    MaskType.AI_SUBJECT -> container.aiSegmentationEngine.segmentSubject(src)
+                    MaskType.AI_PERSON -> container.aiSegmentationEngine.segmentPerson(src)
+                    MaskType.AI_BACKGROUND -> container.aiSegmentationEngine.segmentBackground(src)
+                    MaskType.AI_SKY -> container.aiSegmentationEngine.segmentSky(src)
+                    else -> container.aiSegmentationEngine.segmentSubject(src)
+                }
+                result.onSuccess { seg ->
+                    val assetId = withContext(Dispatchers.IO) {
+                        container.aiMaskStore.saveMask(seg.mask)
+                    }
+                    val count = _uiState.value.adjustments.masks.layers.size + 1
+                    val label = "${type.displayLabelPt} $count"
+                    val layer = MaskLayer(
+                        id = UUID.randomUUID().toString(),
+                        name = label,
+                        type = type,
+                        aiMaskAssetId = assetId,
+                        aiMaskSourceLabel = seg.sourceLabelPt,
+                        aiMaskCoveragePercent = seg.coveragePercent
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isAiMaskingInProgress = false,
+                            aiMaskingLabel = null,
+                            selectedMaskId = layer.id,
+                            showMaskOverlay = true,
+                            isRefinementBrushActive = false
+                        )
+                    }
+                    commitAdjustment("Máscara IA: $label") { adj ->
+                        adj.copy(masks = adj.masks.copy(layers = adj.masks.layers + layer))
+                    }
+                    val toast = seg.warningMessagePt
+                        ?: "$label criada (${seg.sourceLabelPt} • ${seg.coveragePercent}% da foto)."
+                    postToast(toast)
+                }.onFailure { err ->
+                    _uiState.update { it.copy(isAiMaskingInProgress = false, aiMaskingLabel = null) }
+                    postToast(err.localizedMessage ?: "Não foi possível gerar a máscara inteligente.")
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isAiMaskingInProgress = false, aiMaskingLabel = null) }
+                postToast("Segmentação IA cancelada.")
+            }
+        }
+    }
+
+    fun toggleAiObjectSelectMode() {
+        _uiState.update {
+            it.copy(
+                isAiObjectSelectActive = !it.isAiObjectSelectActive,
+                isRefinementBrushActive = false
+            )
+        }
+    }
+
+    fun selectAiObjectAt(normalizedX: Float, normalizedY: Float) {
+        val src = highResSourceBitmap ?: _uiState.value.originalBitmap ?: return
+        aiMaskJob?.cancel()
+        aiMaskJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAiObjectSelectActive = false,
+                    isAiMaskingInProgress = true,
+                    aiMaskingLabel = "Selecionando objeto tocado..."
+                )
+            }
+            try {
+                val res = container.aiSegmentationEngine.segmentInteractiveObject(src, normalizedX, normalizedY)
+                res.onSuccess { seg ->
+                    val assetId = withContext(Dispatchers.IO) {
+                        container.aiMaskStore.saveMask(seg.mask)
+                    }
+                    val count = _uiState.value.adjustments.masks.layers.size + 1
+                    val label = "Objeto IA $count"
+                    val layer = MaskLayer(
+                        id = UUID.randomUUID().toString(),
+                        name = label,
+                        type = MaskType.AI_OBJECT,
+                        aiMaskAssetId = assetId,
+                        aiMaskSourceLabel = seg.sourceLabelPt,
+                        aiMaskCoveragePercent = seg.coveragePercent
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isAiMaskingInProgress = false,
+                            aiMaskingLabel = null,
+                            selectedMaskId = layer.id,
+                            showMaskOverlay = true
+                        )
+                    }
+                    commitAdjustment("Máscara IA: $label") { adj ->
+                        adj.copy(masks = adj.masks.copy(layers = adj.masks.layers + layer))
+                    }
+                    postToast("$label selecionado (${seg.sourceLabelPt} • ${seg.coveragePercent}%).")
+                }.onFailure { err ->
+                    _uiState.update { it.copy(isAiMaskingInProgress = false, aiMaskingLabel = null) }
+                    postToast(err.localizedMessage ?: "Não foi possível isolar o objeto tocado.")
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isAiMaskingInProgress = false, aiMaskingLabel = null) }
+                postToast("Seleção de objeto cancelada.")
+            }
+        }
+    }
+
+    fun cancelAiMasking() {
+        aiMaskJob?.cancel()
+        _uiState.update { it.copy(isAiMaskingInProgress = false, aiMaskingLabel = null) }
+    }
+
     fun selectMask(maskId: String?) {
-        _uiState.update { it.copy(selectedMaskId = maskId) }
+        _uiState.update {
+            it.copy(
+                selectedMaskId = maskId,
+                isRefinementBrushActive = false
+            )
+        }
         triggerRender(_uiState.value.adjustments, interactive = false)
     }
 
     fun toggleMaskOverlay() {
         _uiState.update { it.copy(showMaskOverlay = !it.showMaskOverlay) }
+        triggerRender(_uiState.value.adjustments, interactive = false)
+    }
+
+    fun setMaskOverlayMode(mode: MaskOverlayMode) {
+        _uiState.update { it.copy(maskOverlayMode = mode, showMaskOverlay = true) }
+        triggerRender(_uiState.value.adjustments, interactive = false)
+    }
+
+    fun setRefinementBrushActive(active: Boolean) {
+        _uiState.update {
+            it.copy(
+                isRefinementBrushActive = active,
+                isAiObjectSelectActive = if (active) false else it.isAiObjectSelectActive,
+                showMaskOverlay = if (active) true else it.showMaskOverlay
+            )
+        }
         triggerRender(_uiState.value.adjustments, interactive = false)
     }
 
@@ -862,8 +1025,119 @@ class EditorViewModel(
             adj.copy(
                 masks = adj.masks.copy(
                     layers = adj.masks.layers.map { layer ->
-                        if (layer.id == activeId && layer.type == MaskType.BRUSH) {
+                        if (layer.id != activeId) {
+                            layer
+                        } else if (layer.type == MaskType.BRUSH) {
                             layer.copy(brushPoints = (layer.brushPoints + point).takeLast(220))
+                        } else if (state.isRefinementBrushActive) {
+                            layer.copy(refinementBrushPoints = (layer.refinementBrushPoints + point).takeLast(220))
+                        } else {
+                            layer
+                        }
+                    }
+                )
+            )
+        }
+    }
+
+    fun addCompositeSubMask(targetMaskId: String, operation: MaskCompositionOp, subType: MaskType) {
+        if (!subType.isAiMask) {
+            val comp = MaskSubComponent(
+                id = UUID.randomUUID().toString(),
+                name = subType.displayLabelPt,
+                type = subType,
+                operation = operation
+            )
+            commitAdjustment("Compor máscara (${operation.labelPt} ${subType.displayLabelPt})") { adj ->
+                adj.copy(
+                    masks = adj.masks.copy(
+                        layers = adj.masks.layers.map { layer ->
+                            if (layer.id == targetMaskId) {
+                                layer.copy(components = layer.components + comp)
+                            } else layer
+                        }
+                    )
+                )
+            }
+            return
+        }
+
+        val src = highResSourceBitmap ?: _uiState.value.originalBitmap ?: return
+        aiMaskJob?.cancel()
+        aiMaskJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAiMaskingInProgress = true,
+                    aiMaskingLabel = "Compondo ${operation.labelPt.lowercase()}: ${subType.displayLabelPt}..."
+                )
+            }
+            try {
+                val res = when (subType) {
+                    MaskType.AI_SUBJECT -> container.aiSegmentationEngine.segmentSubject(src)
+                    MaskType.AI_PERSON -> container.aiSegmentationEngine.segmentPerson(src)
+                    MaskType.AI_BACKGROUND -> container.aiSegmentationEngine.segmentBackground(src)
+                    MaskType.AI_SKY -> container.aiSegmentationEngine.segmentSky(src)
+                    else -> container.aiSegmentationEngine.segmentSubject(src)
+                }
+                res.onSuccess { seg ->
+                    val assetId = withContext(Dispatchers.IO) {
+                        container.aiMaskStore.saveMask(seg.mask)
+                    }
+                    val comp = MaskSubComponent(
+                        id = UUID.randomUUID().toString(),
+                        name = subType.displayLabelPt,
+                        type = subType,
+                        operation = operation,
+                        aiMaskAssetId = assetId
+                    )
+                    _uiState.update { it.copy(isAiMaskingInProgress = false, aiMaskingLabel = null) }
+                    commitAdjustment("Compor máscara (${operation.labelPt} ${subType.displayLabelPt})") { adj ->
+                        adj.copy(
+                            masks = adj.masks.copy(
+                                layers = adj.masks.layers.map { layer ->
+                                    if (layer.id == targetMaskId) {
+                                        layer.copy(components = layer.components + comp)
+                                    } else layer
+                                }
+                            )
+                        )
+                    }
+                    postToast("${operation.labelPt}: ${subType.displayLabelPt} aplicado à máscara.")
+                }.onFailure { err ->
+                    _uiState.update { it.copy(isAiMaskingInProgress = false, aiMaskingLabel = null) }
+                    postToast(err.localizedMessage ?: "Falha ao gerar sub-máscara IA.")
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isAiMaskingInProgress = false, aiMaskingLabel = null) }
+            }
+        }
+    }
+
+    fun removeCompositeSubMask(targetMaskId: String, componentId: String) {
+        commitAdjustment("Remover sub-máscara") { adj ->
+            adj.copy(
+                masks = adj.masks.copy(
+                    layers = adj.masks.layers.map { layer ->
+                        if (layer.id == targetMaskId) {
+                            layer.copy(components = layer.components.filterNot { it.id == componentId })
+                        } else layer
+                    }
+                )
+            )
+        }
+    }
+
+    fun toggleCompositeSubMaskInvert(targetMaskId: String, componentId: String) {
+        commitAdjustment("Inverter sub-máscara") { adj ->
+            adj.copy(
+                masks = adj.masks.copy(
+                    layers = adj.masks.layers.map { layer ->
+                        if (layer.id == targetMaskId) {
+                            layer.copy(
+                                components = layer.components.map { c ->
+                                    if (c.id == componentId) c.copy(inverted = !c.inverted) else c
+                                }
+                            )
                         } else layer
                     }
                 )
@@ -893,7 +1167,12 @@ class EditorViewModel(
 
     fun deleteMask(maskId: String) {
         val remaining = _uiState.value.adjustments.masks.layers.filterNot { it.id == maskId }
-        _uiState.update { it.copy(selectedMaskId = remaining.lastOrNull()?.id) }
+        _uiState.update {
+            it.copy(
+                selectedMaskId = remaining.lastOrNull()?.id,
+                isRefinementBrushActive = false
+            )
+        }
         commitAdjustment("Remover máscara") { adj ->
             adj.copy(masks = adj.masks.copy(layers = remaining))
         }
@@ -1183,7 +1462,8 @@ class EditorViewModel(
                         source = fastDeveloped,
                         settings = settings,
                         applyCropAndGeometry = applyCrop,
-                        overlayMaskId = overlayMaskId
+                        overlayMaskId = overlayMaskId,
+                        overlayMode = state.maskOverlayMode
                     )
                     val fastBmp = withContext(Dispatchers.Default) { fastProcessed.toDisplayBitmap8Bit() }
                     _uiState.update { it.copy(processedBitmap = fastBmp, isRendering = true) }
@@ -1207,7 +1487,8 @@ class EditorViewModel(
                     source = hqDeveloped,
                     settings = settings,
                     applyCropAndGeometry = applyCrop,
-                    overlayMaskId = overlayMaskId
+                    overlayMaskId = overlayMaskId,
+                    overlayMode = state.maskOverlayMode
                 )
                 val hqBmp = withContext(Dispatchers.Default) { hqProcessed.toDisplayBitmap8Bit() }
                 val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqBmp) }
@@ -1247,7 +1528,13 @@ class EditorViewModel(
             if (interactive) {
                 // Fast responsive pass while dragging
                 val fastSrc = fastSourceBitmap ?: return@launch
-                val fastOut = container.engine.processBitmap(fastSrc, settings, applyCrop, overlayMaskId)
+                val fastOut = container.engine.processBitmap(
+                    source = fastSrc,
+                    settings = settings,
+                    applyCropAndGeometry = applyCrop,
+                    overlayMaskId = overlayMaskId,
+                    overlayMode = state.maskOverlayMode
+                )
                 _uiState.update { it.copy(processedBitmap = fastOut, isRendering = true) }
                 // Progressive refinement pass after brief settle
                 delay(180)
@@ -1255,7 +1542,13 @@ class EditorViewModel(
 
             val hqSrc = highResSourceBitmap ?: return@launch
             _uiState.update { it.copy(isRendering = true) }
-            val hqOut = container.engine.processBitmap(hqSrc, settings, applyCrop, overlayMaskId)
+            val hqOut = container.engine.processBitmap(
+                source = hqSrc,
+                settings = settings,
+                applyCropAndGeometry = applyCrop,
+                overlayMaskId = overlayMaskId,
+                overlayMode = state.maskOverlayMode
+            )
             val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqOut) }
             _uiState.update {
                 it.copy(
@@ -1295,6 +1588,7 @@ class EditorViewModel(
         flushUnsavedState()
         super.onCleared()
         renderJob?.cancel()
+        aiMaskJob?.cancel()
         exportJob?.cancel()
         presetThumbJob?.cancel()
         lutThumbJob?.cancel()

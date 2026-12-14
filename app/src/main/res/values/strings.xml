@@ -253,6 +253,34 @@
     <string name="lut_remove_action">Remover LUT</string>
     <string name="lut_output_profile">Perfil de saída</string>
 
+    <!-- PH Studio 1.4: AI Masking & On-Device Intelligent Selection -->
+    <string name="mask_ai_section_title">Seleção Inteligente (IA no Dispositivo)</string>
+    <string name="mask_ai_subject">Assunto</string>
+    <string name="mask_ai_person">Pessoa</string>
+    <string name="mask_ai_background">Fundo</string>
+    <string name="mask_ai_sky">Céu</string>
+    <string name="mask_ai_object">Objeto (Toque)</string>
+    <string name="mask_ai_processing">Segmentando com IA no dispositivo…</string>
+    <string name="mask_ai_tap_object_prompt">Toque sobre o objeto na foto para selecionar com IA</string>
+    <string name="mask_tab_adjust">Ajustes</string>
+    <string name="mask_tab_blur">Desfoque</string>
+    <string name="mask_tab_refine">Refinar</string>
+    <string name="mask_tab_compose">Compor</string>
+    <string name="mask_refine_feather">Suavizar bordas</string>
+    <string name="mask_refine_expand">Expandir / Contrair</string>
+    <string name="mask_refine_edge_smooth">Detecção de bordas</string>
+    <string name="mask_refine_contrast">Contraste da máscara</string>
+    <string name="mask_refine_threshold">Limiar de confiança</string>
+    <string name="mask_refine_density">Densidade</string>
+    <string name="mask_bg_blur">Desfoque de fundo (Bokeh)</string>
+    <string name="mask_bokeh_highlights">Realce de bokeh</string>
+    <string name="mask_blur_edge_protect">Proteção de bordas</string>
+    <string name="mask_compose_add">Somar (+)</string>
+    <string name="mask_compose_subtract">Subtrair (−)</string>
+    <string name="mask_compose_intersect">Interseção (∩)</string>
+    <string name="settings_ai_section">IA no Dispositivo e Máscaras</string>
+    <string name="settings_clear_ai_masks">Limpar cache de máscaras IA não utilizadas</string>
+
     <!-- Errors & Messages -->
     <string name="error_image_load">Não foi possível carregar a imagem. Verifique se o arquivo original ainda existe ou se o formato é suportado.</string>
     <string name="error_permission_camera">Permissão de câmera necessária para capturar fotografias.</string>

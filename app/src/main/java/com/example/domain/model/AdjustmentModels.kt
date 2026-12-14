@@ -306,12 +306,31 @@ data class GeometrySettings(
     fun isNeutral(): Boolean = verticalPerspective == 0f && horizontalPerspective == 0f
 }
 
-enum class MaskType {
-    LINEAR_GRADIENT,
-    RADIAL_GRADIENT,
-    BRUSH,
-    LUMINANCE_RANGE,
-    COLOR_RANGE
+enum class MaskType(val displayLabelPt: String, val isAiMask: Boolean = false) {
+    LINEAR_GRADIENT("Gradiente Linear"),
+    RADIAL_GRADIENT("Gradiente Radial"),
+    BRUSH("Pincel Manual"),
+    LUMINANCE_RANGE("Luminância"),
+    COLOR_RANGE("Faixa de Cor"),
+    AI_SUBJECT("Assunto IA", isAiMask = true),
+    AI_PERSON("Pessoa IA", isAiMask = true),
+    AI_BACKGROUND("Fundo IA", isAiMask = true),
+    AI_SKY("Céu", isAiMask = true),
+    AI_OBJECT("Objeto IA", isAiMask = true),
+    COMPOSITE("Composta", isAiMask = true)
+}
+
+enum class MaskCompositionOp(val labelPt: String, val symbol: String) {
+    ADD("Somar", "+"),
+    SUBTRACT("Subtrair", "−"),
+    INTERSECT("Interseção", "∩")
+}
+
+enum class MaskOverlayMode(val labelPt: String) {
+    RED_TINT("Rubi"),
+    GREEN_TINT("Verde"),
+    BLACK_WHITE_ALPHA("Alfa P/B"),
+    OUTLINE("Contorno")
 }
 
 @JsonClass(generateAdapter = true)
@@ -324,21 +343,71 @@ data class BrushPoint(
 )
 
 @JsonClass(generateAdapter = true)
-data class LocalMaskAdjustments(
-    val exposure: Float = 0f,      // -4..+4 EV
-    val contrast: Float = 0f,      // -100..+100
-    val highlights: Float = 0f,    // -100..+100
-    val shadows: Float = 0f,       // -100..+100
-    val temperature: Float = 0f,   // -100..+100
-    val tint: Float = 0f,          // -100..+100
-    val saturation: Float = 0f,    // -100..+100
-    val clarity: Float = 0f,       // -100..+100
-    val sharpness: Float = 0f      // 0..100
+data class MaskRefinementSettings(
+    val featherRadius: Float = 0f,     // 0..24 px in mask space
+    val expandContract: Float = 0f,    // -12..+12 px morphological erode/dilate
+    val edgeSmoothness: Float = 0f,    // 0..100 guided edge-aware refinement
+    val threshold: Float = 0.5f,       // 0.05..0.95 confidence midpoint
+    val contrast: Float = 0f,          // -100..+100 matte edge crispness
+    val density: Float = 100f          // 0..100 overall mask density
 ) {
-    fun isNeutral(): Boolean =
-        exposure == 0f && contrast == 0f && highlights == 0f && shadows == 0f &&
-            temperature == 0f && tint == 0f && saturation == 0f &&
-            clarity == 0f && sharpness == 0f
+    fun isDefault(): Boolean =
+        featherRadius == 0f && expandContract == 0f && edgeSmoothness == 0f &&
+            abs(threshold - 0.5f) < 0.001f && contrast == 0f && abs(density - 100f) < 0.01f
+}
+
+@JsonClass(generateAdapter = true)
+data class MaskSubComponent(
+    val id: String,
+    val name: String,
+    val type: MaskType,
+    val operation: MaskCompositionOp = MaskCompositionOp.ADD,
+    val inverted: Boolean = false,
+    val aiMaskAssetId: String? = null,
+    val startX: Float = 0.5f,
+    val startY: Float = 0.0f,
+    val endX: Float = 0.5f,
+    val endY: Float = 0.65f,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    val radiusX: Float = 0.35f,
+    val radiusY: Float = 0.35f,
+    val feather: Float = 0.5f,
+    val lumMin: Float = 0.55f,
+    val lumMax: Float = 1.0f,
+    val targetHueDeg: Float = 210f,
+    val hueToleranceDeg: Float = 35f,
+    val brushPoints: List<BrushPoint> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class LocalMaskAdjustments(
+    val exposure: Float = 0f,           // -4..+4 EV
+    val contrast: Float = 0f,           // -100..+100
+    val highlights: Float = 0f,         // -100..+100
+    val shadows: Float = 0f,            // -100..+100
+    val whites: Float = 0f,             // -100..+100
+    val blacks: Float = 0f,             // -100..+100
+    val temperature: Float = 0f,        // -100..+100
+    val tint: Float = 0f,               // -100..+100
+    val vibrance: Float = 0f,           // -100..+100
+    val saturation: Float = 0f,         // -100..+100
+    val clarity: Float = 0f,            // -100..+100
+    val dehaze: Float = 0f,             // -100..+100
+    val sharpness: Float = 0f,          // 0..100
+    val backgroundBlur: Float = 0f,     // 0..100 optical depth/background bokeh blur
+    val bokehHighlightBoost: Float = 25f, // 0..100 specular highlight bokeh boost
+    val blurEdgeProtection: Float = 80f   // 0..100 foreground edge protection against halos
+) {
+    fun hasColorOrToneAdjustments(): Boolean =
+        exposure != 0f || contrast != 0f || highlights != 0f || shadows != 0f ||
+            whites != 0f || blacks != 0f || temperature != 0f || tint != 0f ||
+            vibrance != 0f || saturation != 0f || clarity != 0f || dehaze != 0f ||
+            sharpness != 0f
+
+    fun hasBackgroundBlur(): Boolean = backgroundBlur > 0.5f
+
+    fun isNeutral(): Boolean = !hasColorOrToneAdjustments() && !hasBackgroundBlur()
 }
 
 @JsonClass(generateAdapter = true)
@@ -366,10 +435,24 @@ data class MaskLayer(
     // Color range (hue degrees 0..360, tolerance 10..90)
     val targetHueDeg: Float = 210f,
     val hueToleranceDeg: Float = 35f,
-    // Manual brush points
+    // Manual brush points (for MaskType.BRUSH)
     val brushPoints: List<BrushPoint> = emptyList(),
+    // PH Studio 1.4: Intelligent AI mask reference, refinement, brush touch-up & composition
+    val aiMaskAssetId: String? = null,
+    val aiMaskSourceLabel: String? = null,
+    val aiMaskCoveragePercent: Int? = null,
+    val refinement: MaskRefinementSettings = MaskRefinementSettings(),
+    val components: List<MaskSubComponent> = emptyList(),
+    val refinementBrushPoints: List<BrushPoint> = emptyList(),
     val adjustments: LocalMaskAdjustments = LocalMaskAdjustments()
-)
+) {
+    fun referencedAiMaskAssetIds(): Set<String> = buildSet {
+        if (!aiMaskAssetId.isNullOrBlank()) add(aiMaskAssetId)
+        for (c in components) {
+            if (!c.aiMaskAssetId.isNullOrBlank()) add(c.aiMaskAssetId)
+        }
+    }
+}
 
 @JsonClass(generateAdapter = true)
 data class MaskSettings(
@@ -377,6 +460,14 @@ data class MaskSettings(
 ) {
     fun isNeutral(): Boolean =
         layers.none { it.enabled && !it.adjustments.isNeutral() }
+
+    fun maxBackgroundBlurStrength(): Float =
+        layers.filter { it.enabled && it.adjustments.hasBackgroundBlur() }
+            .maxOfOrNull { it.adjustments.backgroundBlur } ?: 0f
+
+    fun allReferencedAiMaskAssetIds(): Set<String> = buildSet {
+        for (layer in layers) addAll(layer.referencedAiMaskAssetIds())
+    }
 }
 
 @JsonClass(generateAdapter = true)

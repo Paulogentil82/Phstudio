@@ -62,6 +62,7 @@ fun EditorCanvas(
     onCommitCrop: () -> Unit,
     onBrushStroke: (Float, Float) -> Unit,
     onBrushCommit: () -> Unit,
+    onTapAiObject: (Float, Float) -> Unit,
     onGpuFallback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -70,7 +71,10 @@ fun EditorCanvas(
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
 
     val activeMask = uiState.adjustments.masks.layers.find { it.id == uiState.selectedMaskId }
-    val isBrushMode = uiState.selectedTool == EditorToolCategory.MASKS && activeMask?.type == MaskType.BRUSH
+    val isBrushMode = uiState.selectedTool == EditorToolCategory.MASKS &&
+        activeMask != null &&
+        (activeMask.type == MaskType.BRUSH || uiState.isRefinementBrushActive) &&
+        !uiState.isAiObjectSelectActive
     val isCropMode = uiState.selectedTool == EditorToolCategory.CROP
 
     BoxWithConstraints(
@@ -148,7 +152,15 @@ fun EditorCanvas(
                 }
             }
 
-            isBrushMode -> Modifier.pointerInput(imageRect, uiState.selectedMaskId) {
+            uiState.isAiObjectSelectActive -> Modifier.pointerInput(imageRect) {
+                detectTapGestures { offset ->
+                    val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                    val ny = ((offset.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                    onTapAiObject(nx, ny)
+                }
+            }
+
+            isBrushMode -> Modifier.pointerInput(imageRect, uiState.selectedMaskId, uiState.isRefinementBrushActive) {
                 detectDragGestures(
                     onDragStart = { offset ->
                         val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
@@ -309,7 +321,39 @@ fun EditorCanvas(
             }
         }
 
-        if (isBrushMode) {
+        if (uiState.isAiObjectSelectActive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("editor_ai_object_tap_badge")
+            ) {
+                Text(
+                    text = stringResource(R.string.mask_ai_tap_object_prompt),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White
+                )
+            }
+        } else if (uiState.isAiMaskingInProgress) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xD91E293B))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("editor_ai_processing_badge")
+            ) {
+                Text(
+                    text = uiState.aiMaskingLabel ?: stringResource(R.string.mask_ai_processing),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFF38BDF8)
+                )
+            }
+        } else if (isBrushMode) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
