@@ -32,6 +32,12 @@ import com.example.domain.model.RestorationQualityMode
 import com.example.domain.model.RestorationStrokePoint
 import com.example.domain.model.RestorationToolType
 import com.example.domain.model.CloneTransformSettings
+import com.example.domain.model.GeometryGuideLine
+import com.example.domain.model.GuideLineOrientation
+import com.example.domain.model.OpticalCorrectionSettings
+import com.example.domain.model.OpticalCorrectionStatus
+import com.example.domain.model.OpticalDistortionModel
+import com.example.domain.model.OpticalResamplingQuality
 import com.example.domain.model.SyncCategory
 import com.example.export.ExportResult
 import com.example.histogram.HistogramAnalyzer
@@ -40,6 +46,20 @@ import com.example.imageprocessing.ColorMath
 import com.example.imageprocessing.ImageDecoderUtil
 import com.example.imageprocessing.InsufficientMemoryForDecodeException
 import com.example.imageprocessing.RuntimeShaderPreview
+import com.example.optics.AutomaticGeometryAnalyzer
+import com.example.optics.ChromaticAberrationProcessor
+import com.example.optics.DefringeProcessor
+import com.example.optics.DistortionCalibrationPoint
+import com.example.optics.LensCalibrationEngine
+import com.example.optics.LensProfile
+import com.example.optics.LensProfileMatchResult
+import com.example.optics.LensProfileMatcher
+import com.example.optics.OpticalMetadataAnalyzer
+import com.example.optics.OpticalMetadataSummary
+import com.example.optics.PerspectiveCorrectionEngine
+import com.example.optics.TcaCalibrationPoint
+import com.example.optics.VignetteCalibrationPoint
+import com.example.raw.FloatRgbBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -66,6 +86,7 @@ enum class EditorToolCategory(val labelPt: String) {
     COLOR_GRADING("Color Grading"),
     EFFECTS("Efeitos"),
     DETAIL("Detalhes"),
+    OPTICS("Óptica"),
     GEOMETRY("Geometria"),
     CROP("Corte"),
     MASKS("Máscaras"),
@@ -142,6 +163,13 @@ data class EditorUiState(
     val isRestorationProcessing: Boolean = false,
     val restorationProgress: Float = 0f,
     val restorationStatusLabel: String? = null,
+    // PH Studio 1.6: Optics, Lens Profiles & Guided Geometry state
+    val opticalMetadata: OpticalMetadataSummary? = null,
+    val lensProfileMatch: LensProfileMatchResult? = null,
+    val availableLensProfiles: List<LensProfile> = emptyList(),
+    val isDefringeEyedropperActive: Boolean = false,
+    val isOpticsBusy: Boolean = false,
+    val isGuidedGeometryActive: Boolean = false,
     val hapticFeedbackEnabled: Boolean = true,
     val exportState: ExportUiState = ExportUiState(),
     val toastMessage: String? = null
@@ -202,6 +230,11 @@ class EditorViewModel(
         viewModelScope.launch {
             container.lutRepository.allLuts.collect { list ->
                 _uiState.update { it.copy(luts = list) }
+            }
+        }
+        viewModelScope.launch {
+            container.lensProfileRepository.allProfiles.collect { list ->
+                _uiState.update { it.copy(availableLensProfiles = list) }
             }
         }
         viewModelScope.launch {
@@ -313,6 +346,29 @@ class EditorViewModel(
                 fastSourceBitmap = fastBaseline
                 presetSourceBitmap = thumbSrc
 
+                val optMeta = withContext(Dispatchers.IO) {
+                    OpticalMetadataAnalyzer.analyzePhoto(
+                        context = container.appContext,
+                        uri = uri,
+                        mimeType = project.original.mimeType,
+                        width = rawFrame.metadata.effectiveWidth.takeIf { it > 0 } ?: baselineBmp.width,
+                        height = rawFrame.metadata.effectiveHeight.takeIf { it > 0 } ?: baselineBmp.height,
+                        rawMetadata = rawFrame.metadata
+                    )
+                }
+                val optMatch = withContext(Dispatchers.Default) {
+                    container.lensProfileRepository.matchForMetadata(optMeta)
+                }
+                val initialAdjustments = if (project.adjustments.optical.correctionStatus == OpticalCorrectionStatus.NOT_ANALYZED) {
+                    project.adjustments.copy(
+                        optical = project.adjustments.optical.copy(
+                            correctionStatus = optMatch.recommendedStatus
+                        )
+                    )
+                } else {
+                    project.adjustments
+                }
+
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -320,18 +376,20 @@ class EditorViewModel(
                         isRawProject = true,
                         rawMetadata = rawFrame.metadata,
                         isShowingTemporaryEmbeddedPreview = false,
-                        adjustments = project.adjustments,
+                        adjustments = initialAdjustments,
                         originalBitmap = baselineBmp,
                         gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
                         isGpuPreviewActive = false,
                         history = restoredHistory,
                         selectedTool = EditorToolCategory.RAW,
                         missingLutId = initialMissingLut,
-                        selectedMaskId = project.adjustments.masks.layers.firstOrNull()?.id
+                        selectedMaskId = initialAdjustments.masks.layers.firstOrNull()?.id,
+                        opticalMetadata = optMeta,
+                        lensProfileMatch = optMatch
                     )
                 }
 
-                triggerRender(project.adjustments, interactive = false)
+                triggerRender(initialAdjustments, interactive = false)
                 return@launch
             }
 
@@ -359,22 +417,47 @@ class EditorViewModel(
             fastSourceBitmap = fast
             presetSourceBitmap = thumbSrc
 
+            val optMeta = withContext(Dispatchers.IO) {
+                OpticalMetadataAnalyzer.analyzePhoto(
+                    context = container.appContext,
+                    uri = uri,
+                    mimeType = project.original.mimeType,
+                    width = project.original.width.takeIf { it > 0 } ?: highRes.width,
+                    height = project.original.height.takeIf { it > 0 } ?: highRes.height,
+                    rawMetadata = null
+                )
+            }
+            val optMatch = withContext(Dispatchers.Default) {
+                container.lensProfileRepository.matchForMetadata(optMeta)
+            }
+            val initialAdjustments = if (project.adjustments.optical.correctionStatus == OpticalCorrectionStatus.NOT_ANALYZED) {
+                project.adjustments.copy(
+                    optical = project.adjustments.optical.copy(
+                        correctionStatus = optMatch.recommendedStatus
+                    )
+                )
+            } else {
+                project.adjustments
+            }
+
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     project = project,
                     isRawProject = false,
                     rawMetadata = null,
-                    adjustments = project.adjustments,
+                    adjustments = initialAdjustments,
                     originalBitmap = highRes,
                     gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
                     history = restoredHistory,
                     missingLutId = initialMissingLut,
-                    selectedMaskId = project.adjustments.masks.layers.firstOrNull()?.id
+                    selectedMaskId = initialAdjustments.masks.layers.firstOrNull()?.id,
+                    opticalMetadata = optMeta,
+                    lensProfileMatch = optMatch
                 )
             }
 
-            triggerRender(project.adjustments, interactive = false)
+            triggerRender(initialAdjustments, interactive = false)
         }
     }
 
@@ -392,7 +475,9 @@ class EditorViewModel(
                 isRawEyedropperActive = if (tool != EditorToolCategory.RAW) false else it.isRawEyedropperActive,
                 isAiObjectSelectActive = if (tool != EditorToolCategory.MASKS) false else it.isAiObjectSelectActive,
                 isRefinementBrushActive = if (tool != EditorToolCategory.MASKS) false else it.isRefinementBrushActive,
-                restorationIsPickingSource = if (tool != EditorToolCategory.RESTORATION) false else it.restorationIsPickingSource
+                restorationIsPickingSource = if (tool != EditorToolCategory.RESTORATION) false else it.restorationIsPickingSource,
+                isDefringeEyedropperActive = if (tool != EditorToolCategory.OPTICS) false else it.isDefringeEyedropperActive,
+                isGuidedGeometryActive = if (tool != EditorToolCategory.GEOMETRY) false else it.isGuidedGeometryActive
             )
         }
         // Re-render when entering/leaving Crop (crop shows full uncropped canvas with crop handles)
@@ -1556,6 +1641,519 @@ class EditorViewModel(
         }
     }
 
+    // --- PH Studio 1.6: Optics, Lens Profiles, Defringe, Calibration & Guided Geometry ---
+
+    fun toggleProfileCorrection(enabled: Boolean) {
+        val state = _uiState.value
+        val cur = state.adjustments.optical
+        if (!enabled) {
+            commitAdjustment("Desativar correção de perfil") { adj ->
+                adj.copy(
+                    optical = adj.optical.copy(
+                        useProfileCorrection = false,
+                        enabled = !adj.optical.copy(useProfileCorrection = false).isNeutral()
+                    )
+                )
+            }
+            return
+        }
+        val selected = cur.selectedProfileId?.let { container.lensProfileRepository.findProfileById(it) }
+            ?: state.lensProfileMatch?.profile
+        if (selected != null) {
+            applyLensProfile(selected, triggeredFromAutoToggle = true)
+        } else {
+            commitAdjustment("Ativar correções ópticas") { adj ->
+                adj.copy(optical = adj.optical.copy(enabled = true, useProfileCorrection = false))
+            }
+            postToast("Nenhum perfil automático compatível. Selecione um perfil manualmente ou use os controles manuais.")
+        }
+    }
+
+    fun applyLensProfile(profile: LensProfile, triggeredFromAutoToggle: Boolean = false) {
+        val meta = _uiState.value.opticalMetadata
+        val focal = meta?.focalLengthMm ?: profile.minFocalMm.takeIf { it > 0f } ?: 35f
+        val aperture = meta?.apertureFNumber ?: 4.0f
+        val focusDist = meta?.focusDistanceMeters ?: 1000f
+        val interp = LensProfileMatcher.interpolateCalibration(profile, focal, aperture, focusDist)
+
+        val warnDouble = meta?.initialCorrectionStatus == OpticalCorrectionStatus.LIKELY_ALREADY_CORRECTED ||
+            meta?.initialCorrectionStatus == OpticalCorrectionStatus.EXPLICITLY_CORRECTED
+
+        commitAdjustment("Perfil de lente: ${profile.name}") { adj ->
+            val opt = adj.optical
+            val nextDist = opt.distortion.copy(
+                model = interp.distortionModel,
+                k1 = interp.k1,
+                k2 = interp.k2,
+                k3 = interp.k3,
+                p1 = interp.p1,
+                p2 = interp.p2
+            )
+            val nextCa = if (interp.hasTca) {
+                opt.chromaticAberration.copy(
+                    enabled = true,
+                    vr0 = interp.vr0,
+                    vr1 = interp.vr1,
+                    vr2 = interp.vr2,
+                    vb0 = interp.vb0,
+                    vb1 = interp.vb1,
+                    vb2 = interp.vb2
+                )
+            } else {
+                opt.chromaticAberration
+            }
+            val nextVig = if (interp.hasVignette) {
+                opt.vignette.copy(
+                    enabled = true,
+                    k1 = interp.vigK1,
+                    k2 = interp.vigK2,
+                    k3 = interp.vigK3
+                )
+            } else {
+                opt.vignette
+            }
+            adj.copy(
+                optical = opt.copy(
+                    enabled = true,
+                    useProfileCorrection = true,
+                    selectedProfileId = profile.id,
+                    selectedProfileName = profile.name,
+                    selectedProfileVersion = profile.formatVersion,
+                    selectedProfileChecksum = profile.checksumSha256,
+                    correctionStatus = OpticalCorrectionStatus.MANUAL_SELECTED,
+                    distortion = nextDist,
+                    chromaticAberration = nextCa,
+                    vignette = nextVig
+                )
+            )
+        }
+        val msg = if (warnDouble && triggeredFromAutoToggle) {
+            "Perfil \"${profile.name}\" aplicado manualmente. Atenção: foto pode já conter correção da câmera."
+        } else {
+            "Perfil \"${profile.name}\" aplicado (${String.format("%.0f mm • f/%.1f", focal, aperture)})."
+        }
+        postToast(msg)
+    }
+
+    fun clearLensProfile() {
+        val recStatus = _uiState.value.lensProfileMatch?.recommendedStatus ?: OpticalCorrectionStatus.STATUS_UNKNOWN
+        commitAdjustment("Remover perfil de lente") { adj ->
+            adj.copy(
+                optical = adj.optical.copy(
+                    useProfileCorrection = false,
+                    selectedProfileId = null,
+                    selectedProfileName = null,
+                    selectedProfileChecksum = null,
+                    correctionStatus = recStatus,
+                    distortion = adj.optical.distortion.copy(k1 = 0f, k2 = 0f, k3 = 0f, p1 = 0f, p2 = 0f),
+                    chromaticAberration = adj.optical.chromaticAberration.copy(
+                        vr0 = 1f, vr1 = 0f, vr2 = 0f, vb0 = 1f, vb1 = 0f, vb2 = 0f
+                    ),
+                    vignette = adj.optical.vignette.copy(k1 = 0f, k2 = 0f, k3 = 0f)
+                )
+            )
+        }
+        postToast("Perfil de lente removido.")
+    }
+
+    fun runAutoChromaticAberration() {
+        val srcBmp = highResSourceBitmap ?: fastSourceBitmap ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isOpticsBusy = true) }
+            val estimate = withContext(Dispatchers.Default) {
+                val scaled = scaleDownForMaxEdge(srcBmp, 720)
+                val fbuf = FloatRgbBuffer.fromBitmap(scaled)
+                if (scaled !== srcBmp) scaled.recycle()
+                ChromaticAberrationProcessor.estimateAutoLateralCa(
+                    src = fbuf,
+                    opticalCenterX = _uiState.value.adjustments.optical.distortion.opticalCenterX,
+                    opticalCenterY = _uiState.value.adjustments.optical.distortion.opticalCenterY
+                )
+            }
+            _uiState.update { it.copy(isOpticsBusy = false) }
+            if (estimate.sampledEdgeCount < 8) {
+                postToast("Bordas periféricas insuficientes para estimar aberração cromática lateral.")
+                return@launch
+            }
+            commitAdjustment("Aberração cromática automática") { adj ->
+                adj.copy(
+                    optical = adj.optical.copy(
+                        enabled = true,
+                        chromaticAberration = adj.optical.chromaticAberration.copy(
+                            enabled = true,
+                            autoMode = true,
+                            redCyan = estimate.redCyanSlider,
+                            blueYellow = estimate.blueYellowSlider,
+                            autoConfidence = estimate.confidence,
+                            lowConfidenceWarning = estimate.lowConfidence
+                        )
+                    )
+                )
+            }
+            val pct = (estimate.confidence * 100f).toInt()
+            val note = if (estimate.lowConfidence) {
+                "AC lateral estimada (confiança baixa: $pct%). Revise o resultado manualmente."
+            } else {
+                "Aberração cromática lateral corrigida automaticamente (confiança $pct%)."
+            }
+            postToast(note)
+        }
+    }
+
+    fun toggleDefringeEyedropper() {
+        _uiState.update {
+            it.copy(
+                isDefringeEyedropperActive = !it.isDefringeEyedropperActive,
+                isEyedropperActive = false,
+                isRawEyedropperActive = false
+            )
+        }
+    }
+
+    fun sampleDefringeAt(normalizedX: Float, normalizedY: Float) {
+        val bmp = _uiState.value.processedBitmap ?: highResSourceBitmap ?: return
+        val px = (normalizedX.coerceIn(0f, 1f) * (bmp.width - 1)).toInt()
+        val py = (normalizedY.coerceIn(0f, 1f) * (bmp.height - 1)).toInt()
+        var sumR = 0f
+        var sumG = 0f
+        var sumB = 0f
+        var count = 0
+        for (dy in -1..1) {
+            for (dx in -1..1) {
+                val sx = (px + dx).coerceIn(0, bmp.width - 1)
+                val sy = (py + dy).coerceIn(0, bmp.height - 1)
+                val c = bmp.getPixel(sx, sy)
+                sumR += ((c shr 16) and 0xFF) / 255f
+                sumG += ((c shr 8) and 0xFF) / 255f
+                sumB += (c and 0xFF) / 255f
+                count++
+            }
+        }
+        val (nextDefringe, message) = DefringeProcessor.sampleAndConfigureFromPixel(
+            r = sumR / count,
+            g = sumG / count,
+            b = sumB / count,
+            current = _uiState.value.adjustments.optical.defringe
+        )
+        _uiState.update { it.copy(isDefringeEyedropperActive = false) }
+        commitAdjustment("Conta-gotas de franja") { adj ->
+            adj.copy(
+                optical = adj.optical.copy(
+                    enabled = true,
+                    defringe = nextDefringe
+                )
+            )
+        }
+        postToast(message)
+    }
+
+    fun runApproximateLineCalibration() {
+        val srcBmp = highResSourceBitmap ?: fastSourceBitmap ?: return
+        val meta = _uiState.value.opticalMetadata
+        viewModelScope.launch {
+            _uiState.update { it.copy(isOpticsBusy = true) }
+            val result = withContext(Dispatchers.Default) {
+                LensCalibrationEngine.calibrateFromStraightLines(
+                    bitmap = srcBmp,
+                    cameraMake = meta?.cameraMake,
+                    cameraModel = meta?.cameraModel,
+                    lensModel = meta?.lensModel,
+                    focalMm = meta?.focalLengthMm ?: 24f,
+                    fitTwoParams = true
+                )
+            }
+            _uiState.update { it.copy(isOpticsBusy = false) }
+            if (!result.success) {
+                postToast(result.messagePt)
+                return@launch
+            }
+            val savedProfile = result.suggestedProfile?.let {
+                withContext(Dispatchers.IO) {
+                    container.lensProfileRepository.saveCustomProfile(it, allowUpdateExistingId = true).getOrNull()
+                }
+            }
+            if (savedProfile != null) {
+                applyLensProfile(savedProfile)
+            } else {
+                commitAdjustment("Calibração aproximada por linhas") { adj ->
+                    adj.copy(
+                        optical = adj.optical.copy(
+                            enabled = true,
+                            distortion = adj.optical.distortion.copy(
+                                model = OpticalDistortionModel.BROWN_CONRADY,
+                                k1 = result.k1,
+                                k2 = result.k2,
+                                k3 = 0f,
+                                p1 = 0f,
+                                p2 = 0f
+                            )
+                        )
+                    )
+                }
+            }
+            postToast(result.messagePt)
+        }
+    }
+
+    fun saveCustomLensProfileFromCurrent(name: String) {
+        if (name.isBlank()) return
+        val opt = _uiState.value.adjustments.optical
+        val meta = _uiState.value.opticalMetadata
+        val focal = meta?.focalLengthMm ?: 35f
+        val aperture = meta?.apertureFNumber ?: 4.0f
+        val k1Eff = if (kotlin.math.abs(opt.distortion.k1) > 1e-5f) {
+            opt.distortion.k1
+        } else {
+            -(opt.distortion.manualDistortion / 100f) * 0.28f
+        }
+        val profile = LensProfile(
+            id = "custom_${UUID.randomUUID().toString().take(8)}",
+            name = name.trim(),
+            maker = meta?.lensMake?.takeIf { it.isNotBlank() } ?: meta?.cameraMake?.takeIf { it.isNotBlank() } ?: "Personalizado",
+            lensModel = name.trim(),
+            mount = "Custom",
+            cropFactor = meta?.cropFactor ?: 1.0f,
+            minFocalMm = focal,
+            maxFocalMm = focal,
+            distortionPoints = listOf(
+                DistortionCalibrationPoint(
+                    focalMm = focal,
+                    model = opt.distortion.model,
+                    k1 = k1Eff,
+                    k2 = opt.distortion.k2,
+                    k3 = opt.distortion.k3,
+                    p1 = opt.distortion.p1,
+                    p2 = opt.distortion.p2
+                )
+            ),
+            tcaPoints = if (!opt.chromaticAberration.isNeutral()) {
+                listOf(
+                    TcaCalibrationPoint(
+                        focalMm = focal,
+                        vr0 = opt.chromaticAberration.vr0 + (opt.chromaticAberration.redCyan / 100f) * 0.008f,
+                        vr1 = opt.chromaticAberration.vr1,
+                        vr2 = opt.chromaticAberration.vr2,
+                        vb0 = opt.chromaticAberration.vb0 + (opt.chromaticAberration.blueYellow / 100f) * 0.008f,
+                        vb1 = opt.chromaticAberration.vb1,
+                        vb2 = opt.chromaticAberration.vb2
+                    )
+                )
+            } else emptyList(),
+            vignettePoints = if (!opt.vignette.isNeutral()) {
+                listOf(
+                    VignetteCalibrationPoint(
+                        focalMm = focal,
+                        aperture = aperture,
+                        distanceMeters = 1000f,
+                        k1 = if (kotlin.math.abs(opt.vignette.k1) > 1e-5f) opt.vignette.k1 else -(opt.vignette.amount / 100f) * 0.45f,
+                        k2 = opt.vignette.k2,
+                        k3 = opt.vignette.k3
+                    )
+                )
+            } else emptyList(),
+            sourceAttribution = "Perfil personalizado criado no PH Studio",
+            license = "User Custom",
+            isBuiltIn = false,
+            isApproximateCalibration = true
+        )
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                container.lensProfileRepository.saveCustomProfile(profile, allowUpdateExistingId = false)
+            }
+            res.onSuccess { saved ->
+                postToast("Perfil \"${saved.name}\" salvo com sucesso.")
+            }.onFailure { err ->
+                postToast(err.localizedMessage ?: "Falha ao salvar perfil personalizado.")
+            }
+        }
+    }
+
+    fun importLensProfileFromUri(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val content = container.appContext.contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: throw IllegalStateException("Não foi possível ler o arquivo de perfil.")
+                    val trimmed = content.trimStart()
+                    if (displayName.endsWith(".xml", ignoreCase = true) || trimmed.startsWith("<")) {
+                        container.lensProfileRepository.importFromLensfunXml(content).getOrThrow()
+                    } else {
+                        container.lensProfileRepository.importFromJson(content).getOrThrow()
+                    }
+                }
+            }
+            res.onSuccess { imported ->
+                postToast("${imported.size} perfil(is) de lente importado(s) com sucesso.")
+            }.onFailure { err ->
+                postToast(err.localizedMessage ?: "Arquivo de perfil inválido ou incompatível.")
+            }
+        }
+    }
+
+    fun exportLensProfileJson(profile: LensProfile): String? =
+        container.lensProfileRepository.exportCustomProfileToJson(profile.id).getOrNull()
+
+    fun duplicateLensProfile(profile: LensProfile) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                container.lensProfileRepository.duplicateProfile(profile.id)
+            }
+            res.onSuccess { copy ->
+                postToast("Perfil duplicado: \"${copy.name}\".")
+            }.onFailure { err ->
+                postToast(err.localizedMessage ?: "Falha ao duplicar perfil.")
+            }
+        }
+    }
+
+    fun toggleFavoriteLensProfile(profileId: String) {
+        container.lensProfileRepository.toggleFavorite(profileId)
+    }
+
+    fun deleteCustomLensProfile(profileId: String) {
+        viewModelScope.launch {
+            val referenced = buildSet {
+                _uiState.value.adjustments.optical.selectedProfileId?.let { add(it) }
+                _uiState.value.history.entries.forEach { e ->
+                    e.adjustments.optical.selectedProfileId?.let { add(it) }
+                }
+                _uiState.value.versions.forEach { v ->
+                    v.adjustments.optical.selectedProfileId?.let { add(it) }
+                }
+            }
+            val res = withContext(Dispatchers.IO) {
+                container.lensProfileRepository.deleteCustomProfile(profileId, referenced)
+            }
+            res.onSuccess {
+                postToast("Perfil personalizado excluído.")
+            }.onFailure { err ->
+                postToast(err.localizedMessage ?: "Não foi possível excluir o perfil.")
+            }
+        }
+    }
+
+    fun runAutoGeometry(mode: AutomaticGeometryAnalyzer.AutoGeometryMode) {
+        val srcBmp = highResSourceBitmap ?: fastSourceBitmap ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isOpticsBusy = true) }
+            val result = withContext(Dispatchers.Default) {
+                AutomaticGeometryAnalyzer.analyze(srcBmp, mode)
+            }
+            _uiState.update { it.copy(isOpticsBusy = false) }
+            if (!result.applied) {
+                postToast(result.messagePt)
+                return@launch
+            }
+            commitAdjustment("Geometria Auto: ${mode.labelPt}") { adj ->
+                val nextCrop = if (mode == AutomaticGeometryAnalyzer.AutoGeometryMode.LEVEL ||
+                    mode == AutomaticGeometryAnalyzer.AutoGeometryMode.FULL
+                ) {
+                    adj.crop.copy(straightenDegrees = result.straightenDegrees)
+                } else adj.crop
+                val nextGeo = when (mode) {
+                    AutomaticGeometryAnalyzer.AutoGeometryMode.LEVEL -> adj.geometry
+                    AutomaticGeometryAnalyzer.AutoGeometryMode.VERTICAL ->
+                        adj.geometry.copy(verticalPerspective = result.verticalPerspective, guidedHomography = emptyList())
+                    AutomaticGeometryAnalyzer.AutoGeometryMode.HORIZONTAL ->
+                        adj.geometry.copy(horizontalPerspective = result.horizontalPerspective, guidedHomography = emptyList())
+                    AutomaticGeometryAnalyzer.AutoGeometryMode.FULL ->
+                        adj.geometry.copy(
+                            verticalPerspective = result.verticalPerspective,
+                            horizontalPerspective = result.horizontalPerspective,
+                            guidedHomography = emptyList()
+                        )
+                }
+                adj.copy(crop = nextCrop, geometry = nextGeo)
+            }
+            postToast(result.messagePt)
+        }
+    }
+
+    fun toggleGuidedGeometryMode() {
+        _uiState.update { it.copy(isGuidedGeometryActive = !it.isGuidedGeometryActive) }
+        triggerRender(_uiState.value.adjustments, interactive = false)
+    }
+
+    fun addGuidedGeometryLine(orientation: GuideLineOrientation) {
+        val existing = _uiState.value.adjustments.geometry.guidedLines
+        val sameOrientationCount = existing.count { it.orientation == orientation }
+        if (sameOrientationCount >= 2) {
+            postToast("Máximo de 2 guias ${if (orientation == GuideLineOrientation.VERTICAL) "verticais" else "horizontais"} atingido.")
+            return
+        }
+        val newLine = if (orientation == GuideLineOrientation.VERTICAL) {
+            val x = if (sameOrientationCount == 0) 0.25f else 0.75f
+            GeometryGuideLine(
+                id = UUID.randomUUID().toString(),
+                orientation = orientation,
+                x1 = x,
+                y1 = 0.15f,
+                x2 = x,
+                y2 = 0.85f
+            )
+        } else {
+            val y = if (sameOrientationCount == 0) 0.25f else 0.75f
+            GeometryGuideLine(
+                id = UUID.randomUUID().toString(),
+                orientation = orientation,
+                x1 = 0.15f,
+                y1 = y,
+                x2 = 0.85f,
+                y2 = y
+            )
+        }
+        _uiState.update { it.copy(isGuidedGeometryActive = true) }
+        commitAdjustment("Adicionar linha guia") { adj ->
+            adj.copy(geometry = adj.geometry.copy(guidedLines = adj.geometry.guidedLines + newLine))
+        }
+    }
+
+    fun updateGuidedGeometryLine(updated: GeometryGuideLine) {
+        _uiState.update { state ->
+            val nextLines = state.adjustments.geometry.guidedLines.map { line ->
+                if (line.id == updated.id) updated else line
+            }
+            state.copy(
+                adjustments = state.adjustments.copy(
+                    geometry = state.adjustments.geometry.copy(guidedLines = nextLines)
+                )
+            )
+        }
+    }
+
+    fun applyGuidedGeometry() {
+        val bmp = highResSourceBitmap ?: fastSourceBitmap ?: return
+        val lines = _uiState.value.adjustments.geometry.guidedLines
+        val result = PerspectiveCorrectionEngine.solveGuidedHomography(lines, bmp.width, bmp.height)
+        if (!result.success || result.forwardHomography == null) {
+            postToast(result.messagePt)
+            return
+        }
+        _uiState.update { it.copy(isGuidedGeometryActive = false) }
+        commitAdjustment("Retificação por guias") { adj ->
+            adj.copy(
+                geometry = adj.geometry.copy(
+                    guidedHomography = result.forwardHomography.toFloatList()
+                )
+            )
+        }
+        postToast(result.messagePt)
+    }
+
+    fun clearGuidedGeometry() {
+        _uiState.update { it.copy(isGuidedGeometryActive = false) }
+        commitAdjustment("Limpar geometria guiada") { adj ->
+            adj.copy(
+                geometry = adj.geometry.copy(
+                    guidedLines = emptyList(),
+                    guidedHomography = emptyList()
+                )
+            )
+        }
+    }
+
     fun toggleSplitCompare() {
         _uiState.update { it.copy(isSplitCompare = !it.isSplitCompare) }
         triggerRender(_uiState.value.adjustments, interactive = false)
@@ -1807,7 +2405,8 @@ class EditorViewModel(
         renderJob = viewModelScope.launch {
             val state = _uiState.value
             val applyCrop = state.selectedTool != EditorToolCategory.CROP &&
-                state.selectedTool != EditorToolCategory.RESTORATION
+                state.selectedTool != EditorToolCategory.RESTORATION &&
+                !state.isGuidedGeometryActive
             val overlayMaskId = if (state.selectedTool == EditorToolCategory.MASKS && state.showMaskOverlay) {
                 state.selectedMaskId
             } else null
@@ -1842,7 +2441,8 @@ class EditorViewModel(
                         settings = settings,
                         applyCropAndGeometry = applyCrop,
                         overlayMaskId = overlayMaskId,
-                        overlayMode = state.maskOverlayMode
+                        overlayMode = state.maskOverlayMode,
+                        resamplingQuality = OpticalResamplingQuality.BILINEAR_FAST
                     )
                     val fastBmp = withContext(Dispatchers.Default) { fastProcessed.toDisplayBitmap8Bit() }
                     _uiState.update { it.copy(processedBitmap = fastBmp, isRendering = true) }
@@ -1867,7 +2467,8 @@ class EditorViewModel(
                     settings = settings,
                     applyCropAndGeometry = applyCrop,
                     overlayMaskId = overlayMaskId,
-                    overlayMode = state.maskOverlayMode
+                    overlayMode = state.maskOverlayMode,
+                    resamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED
                 )
                 val hqBmp = withContext(Dispatchers.Default) { hqProcessed.toDisplayBitmap8Bit() }
                 val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqBmp) }
@@ -1912,7 +2513,8 @@ class EditorViewModel(
                     settings = settings,
                     applyCropAndGeometry = applyCrop,
                     overlayMaskId = overlayMaskId,
-                    overlayMode = state.maskOverlayMode
+                    overlayMode = state.maskOverlayMode,
+                    resamplingQuality = OpticalResamplingQuality.BILINEAR_FAST
                 )
                 _uiState.update { it.copy(processedBitmap = fastOut, isRendering = true) }
                 // Progressive refinement pass after brief settle
@@ -1926,7 +2528,8 @@ class EditorViewModel(
                 settings = settings,
                 applyCropAndGeometry = applyCrop,
                 overlayMaskId = overlayMaskId,
-                overlayMode = state.maskOverlayMode
+                overlayMode = state.maskOverlayMode,
+                resamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED
             )
             val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqOut) }
             _uiState.update {

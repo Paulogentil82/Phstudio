@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.CropSettings
+import com.example.domain.model.GeometryGuideLine
+import com.example.domain.model.GuideLineOrientation
 import com.example.domain.model.MaskType
 import com.example.domain.model.RestorationToolType
 import com.example.imageprocessing.RuntimeShaderPreview
@@ -69,6 +71,8 @@ fun EditorCanvas(
     onRestorationLassoPoint: (Float, Float) -> Unit = { _, _ -> },
     onRestorationSpotTap: (Float, Float) -> Unit = { _, _ -> },
     onRestorationPickSource: (Float, Float) -> Unit = { _, _ -> },
+    onSampleDefringeEyedropper: (Float, Float) -> Unit = { _, _ -> },
+    onUpdateGuideLine: (GeometryGuideLine) -> Unit = {},
     onGpuFallback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -158,6 +162,16 @@ fun EditorCanvas(
                     onSampleEyedropper(nx, ny)
                 }
             }
+
+            uiState.isDefringeEyedropperActive -> Modifier.pointerInput(imageRect) {
+                detectTapGestures { offset ->
+                    val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                    val ny = ((offset.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                    onSampleDefringeEyedropper(nx, ny)
+                }
+            }
+
+            uiState.isGuidedGeometryActive -> Modifier // handled by GuidedGeometryOverlay below
 
             uiState.isAiObjectSelectActive -> Modifier.pointerInput(imageRect) {
                 detectTapGestures { offset ->
@@ -316,6 +330,24 @@ fun EditorCanvas(
                 )
             }
 
+            if ((uiState.selectedTool == EditorToolCategory.GEOMETRY || uiState.selectedTool == EditorToolCategory.OPTICS) &&
+                !uiState.isSplitCompare &&
+                uiState.adjustments.geometry.gridOpacity > 0.02f
+            ) {
+                AlignmentGridOverlay(
+                    imageRect = imageRect,
+                    opacity = uiState.adjustments.geometry.gridOpacity
+                )
+            }
+
+            if (uiState.isGuidedGeometryActive && !uiState.isSplitCompare) {
+                GuidedGeometryOverlay(
+                    guides = uiState.adjustments.geometry.guidedLines,
+                    imageRect = imageRect,
+                    onUpdateGuideLine = onUpdateGuideLine
+                )
+            }
+
             if (isCropMode) {
                 CropInteractiveOverlay(
                     crop = uiState.adjustments.crop,
@@ -362,7 +394,7 @@ fun EditorCanvas(
             }
         }
 
-        if (uiState.isEyedropperActive || uiState.isRawEyedropperActive) {
+        if (uiState.isEyedropperActive || uiState.isRawEyedropperActive || uiState.isDefringeEyedropperActive) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -370,15 +402,32 @@ fun EditorCanvas(
                     .clip(RoundedCornerShape(6.dp))
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
                     .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("editor_eyedropper_prompt_badge")
             ) {
                 Text(
-                    text = if (uiState.isRawEyedropperActive) {
-                        "Toque em uma área neutra para balanço de branco RAW"
-                    } else {
-                        "Toque em uma área neutra (branco/cinza) da foto"
+                    text = when {
+                        uiState.isDefringeEyedropperActive -> "Toque na borda com franja roxa ou verde para amostrar"
+                        uiState.isRawEyedropperActive -> "Toque em uma área neutra para balanço de branco RAW"
+                        else -> "Toque em uma área neutra (branco/cinza) da foto"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White
+                )
+            }
+        } else if (uiState.isGuidedGeometryActive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xD91E293B))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("editor_guided_geometry_badge")
+            ) {
+                Text(
+                    text = "Arraste as extremidades das guias sobre linhas reais e toque em Aplicar",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFF38BDF8)
                 )
             }
         }
@@ -791,6 +840,105 @@ private fun RestorationCanvasOverlay(
                     end = Offset(tx, ty),
                     strokeWidth = 2f
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlignmentGridOverlay(
+    imageRect: Rect,
+    opacity: Float
+) {
+    val alpha = opacity.coerceIn(0f, 0.85f)
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val minorColor = Color.White.copy(alpha = alpha * 0.55f)
+        val majorColor = Color.White.copy(alpha = alpha)
+        val divisions = 6
+        for (i in 1 until divisions) {
+            val frac = i.toFloat() / divisions.toFloat()
+            val isMajor = (i == divisions / 2)
+            val color = if (isMajor) majorColor else minorColor
+            val sw = if (isMajor) 1.8f else 1.0f
+            val gx = imageRect.left + imageRect.width * frac
+            val gy = imageRect.top + imageRect.height * frac
+            drawLine(color, Offset(gx, imageRect.top), Offset(gx, imageRect.bottom), strokeWidth = sw)
+            drawLine(color, Offset(imageRect.left, gy), Offset(imageRect.right, gy), strokeWidth = sw)
+        }
+    }
+}
+
+@Composable
+private fun GuidedGeometryOverlay(
+    guides: List<GeometryGuideLine>,
+    imageRect: Rect,
+    onUpdateGuideLine: (GeometryGuideLine) -> Unit
+) {
+    var activeGuideId by remember { mutableStateOf<String?>(null) }
+    var activeEndpoint by remember { mutableStateOf(0) } // 1 = start, 2 = end
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("guided_geometry_overlay")
+            .pointerInput(imageRect, guides) {
+                detectDragGestures(
+                    onDragStart = { pos ->
+                        var bestId: String? = null
+                        var bestEp = 0
+                        var bestDist = 72f
+                        for (g in guides) {
+                            val p1 = Offset(imageRect.left + g.x1 * imageRect.width, imageRect.top + g.y1 * imageRect.height)
+                            val p2 = Offset(imageRect.left + g.x2 * imageRect.width, imageRect.top + g.y2 * imageRect.height)
+                            val d1 = (pos - p1).getDistance()
+                            if (d1 < bestDist) {
+                                bestDist = d1
+                                bestId = g.id
+                                bestEp = 1
+                            }
+                            val d2 = (pos - p2).getDistance()
+                            if (d2 < bestDist) {
+                                bestDist = d2
+                                bestId = g.id
+                                bestEp = 2
+                            }
+                        }
+                        activeGuideId = bestId
+                        activeEndpoint = bestEp
+                    },
+                    onDrag = { change, _ ->
+                        val id = activeGuideId ?: return@detectDragGestures
+                        val line = guides.firstOrNull { it.id == id } ?: return@detectDragGestures
+                        change.consume()
+                        val nx = ((change.position.x - imageRect.left) / imageRect.width.coerceAtLeast(1f)).coerceIn(0.02f, 0.98f)
+                        val ny = ((change.position.y - imageRect.top) / imageRect.height.coerceAtLeast(1f)).coerceIn(0.02f, 0.98f)
+                        val updated = if (activeEndpoint == 1) {
+                            line.copy(x1 = nx, y1 = ny)
+                        } else {
+                            line.copy(x2 = nx, y2 = ny)
+                        }
+                        onUpdateGuideLine(updated)
+                    },
+                    onDragEnd = {
+                        activeGuideId = null
+                        activeEndpoint = 0
+                    }
+                )
+            }
+    ) {
+        for (g in guides) {
+            val p1 = Offset(imageRect.left + g.x1 * imageRect.width, imageRect.top + g.y1 * imageRect.height)
+            val p2 = Offset(imageRect.left + g.x2 * imageRect.width, imageRect.top + g.y2 * imageRect.height)
+            val lineColor = if (g.orientation == GuideLineOrientation.VERTICAL) {
+                Color(0xFF38BDF8)
+            } else {
+                Color(0xFFFBBF24)
+            }
+            drawLine(color = Color.Black.copy(alpha = 0.65f), start = p1, end = p2, strokeWidth = 6f)
+            drawLine(color = lineColor, start = p1, end = p2, strokeWidth = 3f)
+            for (pt in listOf(p1, p2)) {
+                drawCircle(color = lineColor, radius = 14f, center = pt)
+                drawCircle(color = Color.White, radius = 14f, center = pt, style = Stroke(width = 2.5f))
             }
         }
     }

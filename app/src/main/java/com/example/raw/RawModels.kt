@@ -200,14 +200,17 @@ data class RawImageMetadata(
     val orientation: Int = 1,
     val make: String? = null,
     val model: String? = null,
+    val lensMake: String? = null,
     val lensModel: String? = null,
     val iso: Int? = null,
     val exposureTimeSeconds: Double? = null,
     val fNumber: Double? = null,
     val focalLengthMm: Double? = null,
+    val focalLength35mm: Double? = null,
     val dateTimeOriginal: String? = null,
     val isMultiFrameComputational: Boolean = false,
     val hasEmbeddedPreview: Boolean = false,
+    val opticalOpcodeIds: List<Int> = emptyList(),
     val decodedBackend: String = "PH DNG Binary Decoder",
     val warnings: List<String> = emptyList()
 ) {

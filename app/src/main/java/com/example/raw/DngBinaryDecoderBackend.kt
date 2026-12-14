@@ -56,6 +56,8 @@ object DngBinaryDecoderBackend {
     private const val TAG_ISO_SPEED = 0x8827
     private const val TAG_DATETIME_ORIGINAL = 0x9003
     private const val TAG_FOCAL_LENGTH = 0x920A
+    private const val TAG_FOCAL_LENGTH_35MM = 0xA405
+    private const val TAG_LENS_MAKE = 0xA433
     private const val TAG_LENS_MODEL = 0xA434
     private const val TAG_DNG_VERSION = 0xC612
     private const val TAG_UNIQUE_CAMERA_MODEL = 0xC614
@@ -77,6 +79,7 @@ object DngBinaryDecoderBackend {
     private const val TAG_FORWARD_MATRIX_2 = 0xC715
     private const val TAG_OPCODE_LIST_1 = 0xC740
     private const val TAG_OPCODE_LIST_2 = 0xC741
+    private const val TAG_OPCODE_LIST_3 = 0xC742
 
     private const val PHOTOMETRIC_CFA = 32803
     private const val PHOTOMETRIC_LINEAR_RAW = 34892
@@ -542,16 +545,32 @@ object DngBinaryDecoderBackend {
 
         val make = reader.readString(ifd0.tags[TAG_MAKE])
         val model = reader.readString(ifd0.tags[TAG_MODEL]) ?: reader.readString(ifd0.tags[TAG_UNIQUE_CAMERA_MODEL])
+        val lensMake = reader.readString(exifIfd?.tags?.get(TAG_LENS_MAKE))
         val lens = reader.readString(exifIfd?.tags?.get(TAG_LENS_MODEL))
         val iso = reader.readInts(exifIfd?.tags?.get(TAG_ISO_SPEED)).firstOrNull()
         val expTime = reader.readDoubleFirst(exifIfd?.tags?.get(TAG_EXPOSURE_TIME))
         val fNumber = reader.readDoubleFirst(exifIfd?.tags?.get(TAG_F_NUMBER))
         val focal = reader.readDoubleFirst(exifIfd?.tags?.get(TAG_FOCAL_LENGTH))
+        val focal35 = reader.readDoubleFirst(exifIfd?.tags?.get(TAG_FOCAL_LENGTH_35MM))
         val dtOrig = reader.readString(exifIfd?.tags?.get(TAG_DATETIME_ORIGINAL))
 
+        val opticalOpcodeIds = buildList {
+            for (tagId in intArrayOf(TAG_OPCODE_LIST_1, TAG_OPCODE_LIST_2, TAG_OPCODE_LIST_3)) {
+                val tag = rawIfd.tags[tagId] ?: ifd0.tags[tagId]
+                if (tag != null) {
+                    addAll(parseDngOpcodeIds(bytes, tag))
+                }
+            }
+        }.distinct()
+
         val warnings = mutableListOf<String>()
-        if (rawIfd.tags.containsKey(TAG_OPCODE_LIST_1) || rawIfd.tags.containsKey(TAG_OPCODE_LIST_2)) {
-            warnings += "O arquivo DNG contém DNG OpcodeList (correção óptica de vinheta/lente avançada), ainda não executada nesta versão."
+        if (opticalOpcodeIds.isNotEmpty() ||
+            rawIfd.tags.containsKey(TAG_OPCODE_LIST_1) ||
+            rawIfd.tags.containsKey(TAG_OPCODE_LIST_2) ||
+            rawIfd.tags.containsKey(TAG_OPCODE_LIST_3)
+        ) {
+            val idText = if (opticalOpcodeIds.isNotEmpty()) " (IDs: ${opticalOpcodeIds.joinToString(", ")})" else ""
+            warnings += "O arquivo DNG contém DNG OpcodeList$idText — inspecionado na aba Óptica para evitar dupla correção."
         }
         val isSamsungLikeLinear = isLinearDng && (make?.contains("Samsung", ignoreCase = true) == true)
         if (isLinearDng) {
@@ -591,14 +610,17 @@ object DngBinaryDecoderBackend {
             orientation = orientation,
             make = make,
             model = model,
+            lensMake = lensMake,
             lensModel = lens,
             iso = iso,
             exposureTimeSeconds = expTime,
             fNumber = fNumber,
             focalLengthMm = focal,
+            focalLength35mm = focal35,
             dateTimeOriginal = dtOrig,
             isMultiFrameComputational = isLinearDng,
             hasEmbeddedPreview = previewIfd != null,
+            opticalOpcodeIds = opticalOpcodeIds,
             decodedBackend = BACKEND_NAME,
             warnings = warnings
         )
@@ -613,6 +635,41 @@ object DngBinaryDecoderBackend {
             compressionCode = compCode,
             samplesPerPixel = spp
         )
+    }
+
+    /**
+     * Parses big-endian Adobe DNG 1.4 OpcodeList binary blocks to inspect embedded optical opcode IDs
+     * (e.g., 1=WarpRectilinear, 2=WarpFisheye, 3=FixVignetteRadial, 9=GainMap) without crashing on
+     * truncated or malformed streams.
+     */
+    private fun parseDngOpcodeIds(bytes: ByteArray, tag: TiffTag): List<Int> {
+        val start = tag.valueOffset
+        val length = tag.count
+        if (start < 0 || length < 4 || start.toLong() + length.toLong() > bytes.size.toLong()) {
+            return emptyList()
+        }
+        fun beU32(pos: Int): Long {
+            val b0 = (bytes[pos].toInt() and 0xFF).toLong()
+            val b1 = (bytes[pos + 1].toInt() and 0xFF).toLong()
+            val b2 = (bytes[pos + 2].toInt() and 0xFF).toLong()
+            val b3 = (bytes[pos + 3].toInt() and 0xFF).toLong()
+            return (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+        }
+        val end = start + length
+        val opcodeCount = beU32(start).coerceAtMost(64L).toInt()
+        if (opcodeCount <= 0) return emptyList()
+        val ids = ArrayList<Int>(opcodeCount)
+        var pos = start + 4
+        for (i in 0 until opcodeCount) {
+            if (pos + 16 > end) break
+            val opcodeId = beU32(pos).toInt()
+            // pos+4 = DNG version, pos+8 = flags, pos+12 = parameter byte count
+            val paramBytes = beU32(pos + 12)
+            ids.add(opcodeId)
+            if (paramBytes < 0L || pos.toLong() + 16L + paramBytes > end.toLong()) break
+            pos += 16 + paramBytes.toInt()
+        }
+        return ids
     }
 
     private fun parseBayerPattern(cfa: IntArray): BayerPattern {

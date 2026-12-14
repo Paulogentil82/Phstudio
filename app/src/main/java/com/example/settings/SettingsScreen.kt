@@ -208,6 +208,24 @@ fun SettingsScreen(
             }
 
             item {
+                val allLensProfiles by container.lensProfileRepository.allProfiles.collectAsStateWithLifecycle()
+                val builtInCount = allLensProfiles.count { it.isBuiltIn }
+                val customCount = allLensProfiles.count { !it.isBuiltIn }
+                SettingsSection(title = stringResource(R.string.settings_optics_section)) {
+                    Text(
+                        text = "Base local Lensfun (CC-BY-SA-3.0): $builtInCount perfis integrados • $customCount personalizados",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Modelos matemáticos: Brown-Conrady, Lensfun Poly3/Poly5/PTLens e Divisão. Reamostragem em passagem única (Bilinear, Bicúbica Catmull-Rom e Lanczos-3 em exportação) com prevenção automática de dupla correção para smartphones e DNG.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            item {
                 SettingsSection(title = stringResource(R.string.settings_ai_section)) {
                     aiCapabilities.forEachIndexed { idx, cap ->
                         if (idx > 0) {

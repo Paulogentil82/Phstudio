@@ -300,10 +300,29 @@ data class CropSettings(
 
 @JsonClass(generateAdapter = true)
 data class GeometrySettings(
-    val verticalPerspective: Float = 0f,   // -100..+100
-    val horizontalPerspective: Float = 0f  // -100..+100
+    val verticalPerspective: Float = 0f,       // -45..+45 (backward-compatible with -100..+100)
+    val horizontalPerspective: Float = 0f,     // -45..+45
+    val rotationDegrees: Float = 0f,           // -45..+45 fine leveling/rotation
+    val aspectRatioCorrection: Float = 0f,     // -100..+100
+    val horizontalShift: Float = 0f,           // -100..+100
+    val verticalShift: Float = 0f,             // -100..+100
+    val scale: Float = 1.0f,                   // 0.7..1.6
+    val autoCrop: Boolean = true,
+    val constrainBounds: Boolean = true,
+    val gridOpacity: Float = 0.45f,            // 0..1 overlay opacity
+    val guidedLines: List<GeometryGuideLine> = emptyList(),
+    /** Optional 9-element row-major forward rectifying homography solved from [guidedLines]. */
+    val guidedHomography: List<Float> = emptyList()
 ) {
-    fun isNeutral(): Boolean = verticalPerspective == 0f && horizontalPerspective == 0f
+    fun isNeutral(): Boolean =
+        abs(verticalPerspective) < 0.01f &&
+            abs(horizontalPerspective) < 0.01f &&
+            abs(rotationDegrees) < 0.01f &&
+            abs(aspectRatioCorrection) < 0.05f &&
+            abs(horizontalShift) < 0.05f &&
+            abs(verticalShift) < 0.05f &&
+            abs(scale - 1.0f) < 0.001f &&
+            guidedHomography.size != 9
 }
 
 enum class MaskType(val displayLabelPt: String, val isAiMask: Boolean = false) {
@@ -484,6 +503,7 @@ data class AdjustmentSettings(
     val detail: DetailSettings = DetailSettings(),
     val crop: CropSettings = CropSettings(),
     val geometry: GeometrySettings = GeometrySettings(),
+    val optical: OpticalCorrectionSettings = OpticalCorrectionSettings(),
     val masks: MaskSettings = MaskSettings(),
     val restoration: RestorationSettings = RestorationSettings(),
     val appliedPresetId: String? = null,
@@ -498,7 +518,7 @@ data class AdjustmentSettings(
             light.isNeutral() && color.isNeutral() && curves.isNeutral() &&
             hsl.isNeutral() && colorGrading.isNeutral() && lut.isNeutral() &&
             effects.isNeutral() && detail.isNeutral() && crop.isNeutral() &&
-            geometry.isNeutral() && masks.isNeutral() && restoration.isNeutral()
+            geometry.isNeutral() && optical.isNeutral() && masks.isNeutral() && restoration.isNeutral()
 
     fun scaledForPreset(intensityPercent: Float): AdjustmentSettings {
         val factor = (intensityPercent / 100f).coerceIn(0f, 2f)
@@ -529,7 +549,8 @@ data class AdjustmentSettings(
         effects = if (SyncCategory.EFFECTS in categories) source.effects else effects,
         detail = if (SyncCategory.DETAIL in categories) source.detail else detail,
         crop = if (SyncCategory.CROP_GEOMETRY in categories) source.crop else crop,
-        geometry = if (SyncCategory.CROP_GEOMETRY in categories) source.geometry else geometry
+        geometry = if (SyncCategory.CROP_GEOMETRY in categories) source.geometry else geometry,
+        optical = if (SyncCategory.OPTICS in categories) source.optical else optical
     )
 
     companion object {

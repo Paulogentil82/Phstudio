@@ -20,7 +20,7 @@ object Tiff16BitEncoder {
     fun encode(
         buffer: FloatRgbBuffer,
         output: OutputStream,
-        software: String = "PH Studio Android 1.5",
+        software: String = "PH Studio Android 1.6",
         checkCancellation: () -> Unit = {}
     ) {
         val w = buffer.width

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Camera
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Crop
@@ -97,6 +98,7 @@ import com.example.domain.model.EffectsSettings
 import com.example.domain.model.GeometrySettings
 import com.example.domain.model.HSLSettings
 import com.example.domain.model.LightAdjustments
+import com.example.domain.model.OpticalCorrectionSettings
 import com.example.domain.model.ToneCurveSettings
 import com.example.raw.RawDevelopmentSettings
 
@@ -133,6 +135,19 @@ fun EditorScreen(
                 }
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: "LUT_revinculado.cube"
             editorViewModel.relinkMissingLut(uri, displayName)
+        }
+    }
+
+    val importLensProfileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val displayName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "perfil_lente.json"
+            editorViewModel.importLensProfileFromUri(uri, displayName)
         }
     }
 
@@ -336,6 +351,8 @@ fun EditorScreen(
                         onRestorationLassoPoint = { x, y -> editorViewModel.addRestorationLassoPoint(x, y) },
                         onRestorationSpotTap = { x, y -> editorViewModel.applySpotRemovalAt(x, y) },
                         onRestorationPickSource = { x, y -> editorViewModel.setRestorationSourcePoint(x, y) },
+                        onSampleDefringeEyedropper = { x, y -> editorViewModel.sampleDefringeAt(x, y) },
+                        onUpdateGuideLine = { line -> editorViewModel.updateGuidedGeometryLine(line) },
                         onGpuFallback = { editorViewModel.onGpuShaderFallback() }
                     )
                 }
@@ -522,9 +539,58 @@ fun EditorScreen(
                                 onCommit = { label -> editorViewModel.commitAdjustment(label) },
                                 onResetCategory = { editorViewModel.commitAdjustment("Redefinir Detalhes") { it.copy(detail = DetailSettings()) } }
                             )
+                            EditorToolCategory.OPTICS -> OpticsToolPanel(
+                                optical = uiState.adjustments.optical,
+                                metadataSummary = uiState.opticalMetadata,
+                                matchResult = uiState.lensProfileMatch,
+                                availableProfiles = uiState.availableLensProfiles,
+                                isDefringeEyedropperActive = uiState.isDefringeEyedropperActive,
+                                isOpticsBusy = uiState.isOpticsBusy,
+                                hapticsEnabled = uiState.hapticFeedbackEnabled,
+                                onInteractive = { nextOpt ->
+                                    editorViewModel.updateAdjustmentsInteractive { it.copy(optical = nextOpt) }
+                                },
+                                onCommit = { label -> editorViewModel.commitAdjustment(label) },
+                                onCommitChange = { label, nextOpt ->
+                                    editorViewModel.commitAdjustment(label) { it.copy(optical = nextOpt) }
+                                },
+                                onToggleProfileCorrection = { editorViewModel.toggleProfileCorrection(it) },
+                                onAutoEstimateCa = { editorViewModel.runAutoChromaticAberration() },
+                                onSelectProfile = { editorViewModel.applyLensProfile(it) },
+                                onClearProfile = { editorViewModel.clearLensProfile() },
+                                onToggleDefringeEyedropper = { editorViewModel.toggleDefringeEyedropper() },
+                                onRunApproximateCalibration = { editorViewModel.runApproximateLineCalibration() },
+                                onSaveCustomProfileFromCurrent = { name -> editorViewModel.saveCustomLensProfileFromCurrent(name) },
+                                onImportProfileClick = { importLensProfileLauncher.launch(arrayOf("*/*")) },
+                                onExportProfile = { profile ->
+                                    val json = editorViewModel.exportLensProfileJson(profile)
+                                    if (json != null) {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_SUBJECT, "PH Studio Perfil de Lente: ${profile.name}")
+                                            putExtra(Intent.EXTRA_TEXT, json)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Exportar perfil de lente"))
+                                    } else {
+                                        editorViewModel.postToast("Não foi possível exportar o perfil selecionado.")
+                                    }
+                                },
+                                onDuplicateProfile = { editorViewModel.duplicateLensProfile(it) },
+                                onToggleFavoriteProfile = { editorViewModel.toggleFavoriteLensProfile(it) },
+                                onDeleteCustomProfile = { editorViewModel.deleteCustomLensProfile(it) },
+                                onResetOptics = {
+                                    val status = uiState.lensProfileMatch?.recommendedStatus
+                                        ?: uiState.adjustments.optical.correctionStatus
+                                    editorViewModel.commitAdjustment("Redefinir Óptica") {
+                                        it.copy(optical = OpticalCorrectionSettings(correctionStatus = status))
+                                    }
+                                }
+                            )
                             EditorToolCategory.GEOMETRY -> GeometryToolPanel(
                                 crop = uiState.adjustments.crop,
                                 geometry = uiState.adjustments.geometry,
+                                isGuidedModeActive = uiState.isGuidedGeometryActive,
+                                isGeometryBusy = uiState.isOpticsBusy,
                                 hapticsEnabled = uiState.hapticFeedbackEnabled,
                                 onStraightenInteractive = { deg ->
                                     editorViewModel.updateAdjustmentsInteractive { it.copy(crop = it.crop.copy(straightenDegrees = deg)) }
@@ -533,6 +599,14 @@ fun EditorScreen(
                                     editorViewModel.updateAdjustmentsInteractive { it.copy(geometry = geo) }
                                 },
                                 onCommit = { label -> editorViewModel.commitAdjustment(label) },
+                                onCommitGeometry = { label, geo ->
+                                    editorViewModel.commitAdjustment(label) { it.copy(geometry = geo) }
+                                },
+                                onRunAutoGeometry = { mode -> editorViewModel.runAutoGeometry(mode) },
+                                onToggleGuidedMode = { editorViewModel.toggleGuidedGeometryMode() },
+                                onAddGuideLine = { orient -> editorViewModel.addGuidedGeometryLine(orient) },
+                                onApplyGuidedLines = { editorViewModel.applyGuidedGeometry() },
+                                onClearGuidedLines = { editorViewModel.clearGuidedGeometry() },
                                 onReset = {
                                     editorViewModel.commitAdjustment("Redefinir Geometria") {
                                         it.copy(
@@ -736,6 +810,7 @@ private fun toolIcon(tool: EditorToolCategory): ImageVector = when (tool) {
     EditorToolCategory.COLOR_GRADING -> Icons.Default.Tune
     EditorToolCategory.EFFECTS -> Icons.Default.AutoFixHigh
     EditorToolCategory.DETAIL -> Icons.Default.Deblur
+    EditorToolCategory.OPTICS -> Icons.Default.CenterFocusStrong
     EditorToolCategory.GEOMETRY -> Icons.Default.Straighten
     EditorToolCategory.CROP -> Icons.Default.Crop
     EditorToolCategory.MASKS -> Icons.Default.Brush

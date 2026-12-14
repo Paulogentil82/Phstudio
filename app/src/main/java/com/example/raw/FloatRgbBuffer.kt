@@ -224,5 +224,33 @@ class FloatRgbBuffer(
                 workingColorSpace = workingColorSpace
             )
         }
+
+        fun fromBitmap(bitmap: Bitmap): FloatRgbBuffer {
+            val w = bitmap.width
+            val h = bitmap.height
+            val count = Math.multiplyExact(w, h)
+            val pixels = IntArray(count)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            val r = FloatArray(count)
+            val g = FloatArray(count)
+            val b = FloatArray(count)
+            val inv255 = 1f / 255f
+            for (i in 0 until count) {
+                val p = pixels[i]
+                r[i] = ((p ushr 16) and 0xFF) * inv255
+                g[i] = ((p ushr 8) and 0xFF) * inv255
+                b[i] = (p and 0xFF) * inv255
+            }
+            return FloatRgbBuffer(
+                width = w,
+                height = h,
+                r = r,
+                g = g,
+                b = b,
+                sourceBitDepth = 8,
+                isSceneLinear = false,
+                workingColorSpace = RawWorkingColorSpace.LINEAR_SRGB
+            )
+        }
     }
 }

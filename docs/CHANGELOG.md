@@ -4,6 +4,29 @@ All notable versions of **PH Studio** (`com.aistudio.phstudio.kxrvmq`) are docum
 
 ---
 
+## [1.6] (versionCode 7) — Professional Lens Correction, Optical Profiles, Advanced Geometry & App Optimization
+
+### Added
+- **Optical Correction & High-Precision Resampling Engine (`com.example.optics.*`)**:
+  - Single-pass composed inverse warp (`OpticalCorrectionEngine`) combining lens distortion, per-channel lateral chromatic aberration (R/G/B TCA), projective perspective homographies, guided geometry, straightening, rotation, flip, and crop in a single tiled resampling pass (`ImageResampler`: Bilinear for interactive drag, Bicubic Catmull-Rom for refined preview, Lanczos-3 for high-resolution export).
+  - Five real mathematical lens distortion models (`OpticalCoordinateMapper`): Brown-Conrady (`k1, k2, k3, p1, p2`), Lensfun `poly3`, Lensfun `poly5`, Lensfun `ptlens` (`a, b, c`), and Fitzgibbon Division model, with Newton-Raphson forward/inverse mapping and inscribed zero-black-corner auto-crop.
+  - Automatic lateral chromatic aberration estimator (`ChromaticAberrationProcessor`) via peripheral sub-pixel radial edge correlation with explicit confidence gating.
+  - Edge-aware longitudinal **Defringe ("Remover franjas")** (`DefringeProcessor`) gated by Sobel luminance gradient & local contrast, preserving uniform purple/green photographic subjects, with interactive eyedropper hue sampling and affected-region overlay.
+  - Linear-light IEC 61966-2-1 **Optical Vignette Compensation** (`OpticalVignetteProcessor`) with highlight roll-off and `maxGainLinear` noise protection, strictly separated from creative post-crop vignetting.
+- **Verified Lens Profile Database & Double-Correction Prevention**:
+  - Bundled attributed Lensfun XML v2 database (`assets/lens_profiles/ph_lensfun_verified.xml`, CC-BY-SA-3.0: 16 cameras, 13 lenses, zero fabricated smartphone profiles).
+  - Security-hardened Lensfun XML & versioned PH Studio JSON v1 parser (`LensProfileParser`) rejecting DTD/XXE payloads and invalid coefficients, with SHA-256 profile checksums, focal/aperture/distance interpolation (`LensProfileMatcher`), and strict missing-profile export validation (`MissingLensProfileException`).
+  - Smartphone & DNG double-correction prevention (`OpticalMetadataAnalyzer` + `DngBinaryDecoderBackend` opcode extraction for `WarpRectilinear`, `WarpFisheye`, `FixVignetteRadial`, `GainMap`) defaulting smartphone JPEGs/HEICs/Expert RAW to `LIKELY_ALREADY_CORRECTED` without automatic re-correction.
+  - Optional local straight-line ("plumb-line") radial distortion calibration utility (`LensCalibrationEngine`) tagged `isApproximateCalibration = true`.
+- **Automatic & Guided Perspective Geometry**:
+  - Computer-vision `AutomaticGeometryAnalyzer` (Gaussian + Sobel NMS + Radon/Hough peak clustering) for automatic horizon leveling, vertical, horizontal, and full perspective correction with confidence-gated organic-scene skip.
+  - Interactive **Geometria guiada** (`PerspectiveCorrectionEngine`) supporting 2 vertical, 2 horizontal, or 4 full rectification guide lines with degenerate/crossed-guide rejection, plus aspect ratio, shift X/Y, scale, rotation, and adjustable alignment grid overlays.
+- **UI & Application Size Optimization**:
+  - New **Óptica** 4-tab editor panel (`EditorOpticsPanel`), upgraded **Geometria** panel (`EditorCropMaskPanels`), interactive canvas guide lines & Defringe eyedropper (`EditorCanvas`), and `Óptica e Perfis de Lente` Settings summary.
+  - Release R8 code shrinking + resource shrinking (`proguard-rules.pro` verified for Moshi/Room/ML Kit), AAB ABI/density/language splits, and preserved 16 KB ELF64 page alignment (`useLegacyPackaging = false`).
+
+---
+
 ## [1.5] (versionCode 6) — Professional Object Removal, Healing, Cloning & Image Restoration
 
 ### Added

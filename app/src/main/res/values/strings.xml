@@ -310,6 +310,40 @@
     <string name="settings_restoration_assets">Ativos de restauração não utilizados</string>
     <string name="settings_ai_refresh_status">Verificar disponibilidade</string>
 
+    <!-- PH Studio 1.6: Optics, Lens Profiles & Advanced Guided Geometry -->
+    <string name="tool_optics">Óptica</string>
+    <string name="optics_tab_auto">Automáticas</string>
+    <string name="optics_tab_profile">Perfil de lente</string>
+    <string name="optics_tab_manual">Manuais</string>
+    <string name="optics_tab_advanced">Avançadas</string>
+    <string name="optics_enable">Ativar correções ópticas</string>
+    <string name="optics_use_profile">Correção por perfil de lente</string>
+    <string name="optics_auto_ca">Remover aberração cromática</string>
+    <string name="optics_distortion">Distorção</string>
+    <string name="optics_scale">Escala</string>
+    <string name="optics_vignette">Vinheta óptica</string>
+    <string name="optics_vignette_midpoint">Ponto médio óptico</string>
+    <string name="optics_defringe_purple">Remover franjas roxas</string>
+    <string name="optics_defringe_green">Remover franjas verdes</string>
+    <string name="optics_defringe_eyedropper">Conta-gotas de franja</string>
+    <string name="optics_defringe_overlay">Destacar franjas afetadas</string>
+    <string name="optics_ca_red_cyan">Aberração Vermelho/Ciano</string>
+    <string name="optics_ca_blue_yellow">Aberração Azul/Amarelo</string>
+    <string name="optics_select_profile">Selecionar perfil</string>
+    <string name="optics_calibrate_lines">Calibração aproximada (linhas retas)</string>
+    <string name="geo_auto_level">Nivelar</string>
+    <string name="geo_auto_vertical">Vertical Auto</string>
+    <string name="geo_auto_horizontal">Horizontal Auto</string>
+    <string name="geo_auto_full">Auto Completa</string>
+    <string name="geo_guided">Geometria guiada</string>
+    <string name="geo_aspect">Proporção</string>
+    <string name="geo_shift_x">Deslocamento X</string>
+    <string name="geo_shift_y">Deslocamento Y</string>
+    <string name="geo_scale">Escala geométrica</string>
+    <string name="geo_auto_crop">Auto-corte (sem bordas pretas)</string>
+    <string name="geo_grid_opacity">Opacidade da grade</string>
+    <string name="settings_optics_section">Óptica e Perfis de Lente</string>
+
     <!-- Errors & Messages -->
     <string name="error_image_load">Não foi possível carregar a imagem. Verifique se o arquivo original ainda existe ou se o formato é suportado.</string>
     <string name="error_permission_camera">Permissão de câmera necessária para capturar fotografias.</string>

@@ -14,6 +14,7 @@ import com.example.domain.model.AdjustmentSettings
 import com.example.export.ImageExporter
 import com.example.imageprocessing.ImageProcessingEngine
 import com.example.lut.LutProcessingEngine
+import com.example.optics.LensProfileRepository
 import com.example.presets.PresetPackageManager
 import com.example.restoration.ImageRestorationEngine
 import com.example.restoration.RestorationAssetStore
@@ -36,10 +37,12 @@ class AppContainer(context: Context) {
     val aiSegmentationEngine = OnDeviceAiSegmentationEngine(MlKitOnDeviceBackend(appContext))
     val restorationAssetStore = RestorationAssetStore(appContext)
     val restorationEngine = ImageRestorationEngine(restorationAssetStore, aiMaskStore)
+    val lensProfileRepository = LensProfileRepository(appContext)
     val engine = ImageProcessingEngine(
         lutEngine = lutEngine,
         aiMaskResolver = aiMaskStore,
-        restorationAssetResolver = restorationAssetStore
+        restorationAssetResolver = restorationAssetStore,
+        lensProfileRepository = lensProfileRepository
     )
     val database = PhStudioDatabase.getInstance(appContext)
     val preferencesRepository = PreferencesRepository(appContext)

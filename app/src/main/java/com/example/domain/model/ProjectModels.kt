@@ -12,6 +12,7 @@ enum class SyncCategory(val labelPt: String) {
     LUT("LUT"),
     EFFECTS("Efeitos"),
     DETAIL("Detalhes"),
+    OPTICS("Óptica"),
     CROP_GEOMETRY("Corte e Geometria")
 }
 

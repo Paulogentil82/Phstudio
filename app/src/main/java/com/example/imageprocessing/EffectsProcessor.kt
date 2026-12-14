@@ -26,10 +26,12 @@ object EffectsProcessor {
         detail: DetailSettings,
         fullW: Int,
         fullH: Int,
-        masks: com.example.domain.model.MaskSettings = com.example.domain.model.MaskSettings()
+        masks: com.example.domain.model.MaskSettings = com.example.domain.model.MaskSettings(),
+        optical: com.example.domain.model.OpticalCorrectionSettings = com.example.domain.model.OpticalCorrectionSettings()
     ): Int {
         val scale = resolutionScale(fullW, fullH)
         var halo = 0
+        if (optical.enabled && !optical.defringe.isNeutral()) halo = max(halo, 3)
         if (abs(effects.texture) > 0.5f) halo = max(halo, max(1, (2.2f * scale).roundToInt()))
         if (abs(effects.clarity) > 0.5f) halo = max(halo, max(3, (12f * scale).roundToInt()))
         if (effects.softGlow > 0.5f) halo = max(halo, max(4, (14f * scale).roundToInt()))

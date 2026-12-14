@@ -9,7 +9,14 @@ import com.example.domain.model.AdjustmentSettings
 import com.example.domain.model.CropSettings
 import com.example.domain.model.GeometrySettings
 import com.example.domain.model.MaskOverlayMode
+import com.example.domain.model.MissingLensProfileException
+import com.example.domain.model.OpticalCorrectionSettings
+import com.example.domain.model.OpticalResamplingQuality
 import com.example.lut.LutProcessingEngine
+import com.example.optics.DefringeProcessor
+import com.example.optics.LensProfileRepository
+import com.example.optics.OpticalCorrectionEngine
+import com.example.optics.OpticalVignetteProcessor
 import com.example.restoration.ImageRestorationEngine
 import com.example.restoration.RestorationAssetResolver
 import kotlinx.coroutines.Dispatchers
@@ -27,19 +34,32 @@ import kotlin.math.sin
  * Deterministic, UI-independent digital image processing engine for PH Studio.
  *
  * Key architecture features:
- * - Intermediate 32-bit float RGB channels across all pixel, mask, effect, and detail stages
- *   to avoid 8-bit quantization banding between stages while preserving alpha transparency.
+ * - Intermediate 32-bit float RGB channels across all pixel, optical, restoration, mask, effect,
+ *   and detail stages to avoid 8-bit quantization banding while preserving alpha transparency.
  * - Seamless tile-based processing with spatial filter halo overlap for high-resolution photos
  *   (12 MP, 24 MP, 50 MP, 108 MP+) to keep working buffer memory bounded and cancellable.
  * - Resolution-aware spatial filter radii so preview and full-resolution export stay consistent.
+ * - PH Studio 1.6 single-pass composed optical distortion + lateral CA + perspective + crop
+ *   resampling (Bilinear / Bicubic Catmull-Rom / Lanczos-3) in canonical coordinate space.
  */
 class ImageProcessingEngine(
     private val tileSize: Int = DEFAULT_TILE_SIZE,
     private val tilePixelThreshold: Long = DEFAULT_TILE_PIXEL_THRESHOLD,
     val lutEngine: LutProcessingEngine = LutProcessingEngine(),
     val aiMaskResolver: AiMaskResolver? = null,
-    val restorationAssetResolver: RestorationAssetResolver? = null
+    val restorationAssetResolver: RestorationAssetResolver? = null,
+    val lensProfileRepository: LensProfileRepository? = null
 ) {
+
+    fun validateLensProfileStrict(settings: AdjustmentSettings) {
+        val opt = settings.optical
+        if (!opt.enabled || !opt.useProfileCorrection) return
+        val profileId = opt.selectedProfileId?.takeIf { it.isNotBlank() } ?: return
+        val repo = lensProfileRepository ?: return
+        if (repo.findProfileById(profileId) == null) {
+            throw MissingLensProfileException(profileId)
+        }
+    }
 
     /**
      * Processes [source] according to [settings] on a background dispatcher, checking coroutine
@@ -52,6 +72,8 @@ class ImageProcessingEngine(
         overlayMaskId: String? = null,
         overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
         strictRequireLut: Boolean = false,
+        resamplingQuality: OpticalResamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED,
+        allowDefringeOverlay: Boolean = !strictRequireLut,
         onProgress: ((Float) -> Unit)? = null
     ): Bitmap = withContext(Dispatchers.Default) {
         coroutineContext.ensureActive()
@@ -61,6 +83,9 @@ class ImageProcessingEngine(
         }
         if (strictRequireLut && !settings.restoration.isNeutral()) {
             ImageRestorationEngine.validateRestorationAssetsStrict(settings.restoration, restorationAssetResolver)
+        }
+        if (strictRequireLut) {
+            validateLensProfileStrict(settings)
         }
 
         val hasPixelWork = hasPixelPipelineWork(settings, overlayMaskId)
@@ -73,6 +98,7 @@ class ImageProcessingEngine(
                 overlayMaskId = overlayMaskId,
                 overlayMode = overlayMode,
                 strictRequireLut = strictRequireLut,
+                allowDefringeOverlay = allowDefringeOverlay,
                 checkCancellation = { coroutineContext.ensureActive() },
                 onProgress = onProgress
             )
@@ -80,8 +106,17 @@ class ImageProcessingEngine(
 
         coroutineContext.ensureActive()
 
-        if (applyCropAndGeometry && (!settings.crop.isNeutral() || !settings.geometry.isNeutral())) {
-            val transformed = applyGeometryAndCrop(output, settings.crop, settings.geometry)
+        val needsGeomWarp = settings.optical.hasGeometricWarp() ||
+            !settings.crop.isNeutral() ||
+            !settings.geometry.isNeutral()
+        if (applyCropAndGeometry && needsGeomWarp) {
+            val transformed = OpticalCorrectionEngine.applyComposedToBitmap(
+                source = output,
+                optical = settings.optical,
+                geometry = settings.geometry,
+                crop = settings.crop,
+                quality = resamplingQuality
+            )
             if (transformed !== output) output.recycle()
             return@withContext transformed
         }
@@ -98,13 +133,18 @@ class ImageProcessingEngine(
         applyCropAndGeometry: Boolean = true,
         overlayMaskId: String? = null,
         overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
-        strictRequireLut: Boolean = false
+        strictRequireLut: Boolean = false,
+        resamplingQuality: OpticalResamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED,
+        allowDefringeOverlay: Boolean = !strictRequireLut
     ): Bitmap {
         if (strictRequireLut && !settings.lut.isNeutral() && !lutEngine.isLutResolvable(settings.lut.lutId)) {
             throw com.example.domain.model.MissingLutDependencyException(settings.lut.lutId ?: "")
         }
         if (strictRequireLut && !settings.restoration.isNeutral()) {
             ImageRestorationEngine.validateRestorationAssetsStrict(settings.restoration, restorationAssetResolver)
+        }
+        if (strictRequireLut) {
+            validateLensProfileStrict(settings)
         }
         val hasPixelWork = hasPixelPipelineWork(settings, overlayMaskId)
         val output = if (!hasPixelWork) {
@@ -116,13 +156,23 @@ class ImageProcessingEngine(
                 overlayMaskId = overlayMaskId,
                 overlayMode = overlayMode,
                 strictRequireLut = strictRequireLut,
+                allowDefringeOverlay = allowDefringeOverlay,
                 checkCancellation = {},
                 onProgress = null
             )
         }
 
-        if (applyCropAndGeometry && (!settings.crop.isNeutral() || !settings.geometry.isNeutral())) {
-            val transformed = applyGeometryAndCrop(output, settings.crop, settings.geometry)
+        val needsGeomWarp = settings.optical.hasGeometricWarp() ||
+            !settings.crop.isNeutral() ||
+            !settings.geometry.isNeutral()
+        if (applyCropAndGeometry && needsGeomWarp) {
+            val transformed = OpticalCorrectionEngine.applyComposedToBitmapSync(
+                source = output,
+                optical = settings.optical,
+                geometry = settings.geometry,
+                crop = settings.crop,
+                quality = resamplingQuality
+            )
             if (transformed !== output) output.recycle()
             return transformed
         }
@@ -132,9 +182,10 @@ class ImageProcessingEngine(
     /**
      * High-bit-depth processing entrypoint for developed RAW [com.example.raw.FloatRgbBuffer]s.
      *
-     * Executes Stages 14–22 (Global adjustments, Tone Curves, HSL, Color Grading, LUTs, Local/AI Masks,
-     * Effects, Detail, and lossless rotation/flip/crop) strictly in 32-bit float precision —
-     * NEVER quantizing through 8-bit ARGB_8888 so 16-bit PNG/TIFF export preserves full tonal depth.
+     * Executes Optical Vignette/Defringe, Restoration, Global adjustments, Tone Curves, HSL,
+     * Color Grading, LUTs, Local/AI Masks, Effects, Detail, and single-pass Optical Distortion +
+     * Lateral CA + Perspective + Crop strictly in 32-bit float precision — NEVER quantizing
+     * through 8-bit ARGB_8888 so 16-bit PNG/TIFF export preserves full tonal depth.
      */
     suspend fun processFloatBuffer(
         source: com.example.raw.FloatRgbBuffer,
@@ -143,6 +194,7 @@ class ImageProcessingEngine(
         overlayMaskId: String? = null,
         overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
         strictRequireLut: Boolean = false,
+        resamplingQuality: OpticalResamplingQuality = OpticalResamplingQuality.LANCZOS_EXPORT,
         onProgress: ((Float) -> Unit)? = null
     ): com.example.raw.FloatRgbBuffer = withContext(Dispatchers.Default) {
         processFloatBufferSync(
@@ -152,6 +204,7 @@ class ImageProcessingEngine(
             overlayMaskId = overlayMaskId,
             overlayMode = overlayMode,
             strictRequireLut = strictRequireLut,
+            resamplingQuality = resamplingQuality,
             checkCancellation = { coroutineContext.ensureActive() },
             onProgress = onProgress
         )
@@ -164,6 +217,7 @@ class ImageProcessingEngine(
         overlayMaskId: String? = null,
         overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
         strictRequireLut: Boolean = false,
+        resamplingQuality: OpticalResamplingQuality = OpticalResamplingQuality.LANCZOS_EXPORT,
         checkCancellation: () -> Unit = {},
         onProgress: ((Float) -> Unit)? = null
     ): com.example.raw.FloatRgbBuffer {
@@ -173,6 +227,9 @@ class ImageProcessingEngine(
         }
         if (strictRequireLut && !settings.restoration.isNeutral()) {
             ImageRestorationEngine.validateRestorationAssetsStrict(settings.restoration, restorationAssetResolver)
+        }
+        if (strictRequireLut) {
+            validateLensProfileStrict(settings)
         }
 
         val hasPixelWork = hasPixelPipelineWork(settings, overlayMaskId)
@@ -191,14 +248,25 @@ class ImageProcessingEngine(
         }
 
         checkCancellation()
-        if (applyCropAndGeometry && (!settings.crop.isNeutral() || !settings.geometry.isNeutral())) {
-            return applyGeometryAndCropFloat(processed, settings.crop, settings.geometry)
+        val needsGeomWarp = settings.optical.hasGeometricWarp() ||
+            !settings.crop.isNeutral() ||
+            !settings.geometry.isNeutral()
+        if (applyCropAndGeometry && needsGeomWarp) {
+            return OpticalCorrectionEngine.applyComposedToFloatBufferSync(
+                source = processed,
+                optical = settings.optical,
+                geometry = settings.geometry,
+                crop = settings.crop,
+                quality = resamplingQuality,
+                checkCancellation = checkCancellation
+            )
         }
         return processed
     }
 
     private fun hasPixelPipelineWork(settings: AdjustmentSettings, overlayMaskId: String?): Boolean =
-        !settings.light.isNeutral() ||
+        settings.optical.hasPreToneOpticalPass() ||
+            !settings.light.isNeutral() ||
             !settings.color.isNeutral() ||
             !settings.curves.isNeutral() ||
             !settings.hsl.isNeutral() ||
@@ -221,6 +289,7 @@ class ImageProcessingEngine(
         overlayMaskId: String?,
         overlayMode: MaskOverlayMode,
         strictRequireLut: Boolean,
+        allowDefringeOverlay: Boolean,
         checkCancellation: () -> Unit,
         noinline onProgress: ((Float) -> Unit)?
     ): Bitmap {
@@ -232,7 +301,14 @@ class ImageProcessingEngine(
         val useTiling = totalPixels > tilePixelThreshold
         val step = if (useTiling) tileSize.coerceAtLeast(64) else max(fullW, fullH)
         val halo = if (useTiling) {
-            EffectsProcessor.computeRequiredHalo(settings.effects, settings.detail, fullW, fullH, settings.masks)
+            EffectsProcessor.computeRequiredHalo(
+                effects = settings.effects,
+                detail = settings.detail,
+                fullW = fullW,
+                fullH = fullH,
+                masks = settings.masks,
+                optical = settings.optical
+            )
         } else 0
 
         // Precompute curve LUTs, gains, and resolve active photographic LUT once for all tiles
@@ -289,6 +365,36 @@ class ImageProcessingEngine(
                     rBuf[i] = ((p shr 16) and 0xFF) / 255f
                     gBuf[i] = ((p shr 8) and 0xFF) / 255f
                     bBuf[i] = (p and 0xFF) / 255f
+                }
+
+                // Stage 0.25: Linear-light optical vignetting compensation (strictly independent of creative vignette)
+                if (settings.optical.enabled && !settings.optical.vignette.isNeutral()) {
+                    OpticalVignetteProcessor.applyOpticalVignetteTile(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileW = extW,
+                        tileH = extH,
+                        originX = extX0,
+                        originY = extY0,
+                        fullW = fullW,
+                        fullH = fullH,
+                        settings = settings.optical.vignette,
+                        isAlreadyLinear = false
+                    )
+                }
+
+                // Stage 0.35: Edge-aware defringe (purple/green highlight fringe suppression)
+                if (settings.optical.enabled && !settings.optical.defringe.isNeutral()) {
+                    DefringeProcessor.applyDefringeTile(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileW = extW,
+                        tileH = extH,
+                        settings = settings.optical.defringe,
+                        showOverlay = allowDefringeOverlay && settings.optical.defringe.showAffectedOverlay
+                    )
                 }
 
                 // Stage 0.5: Non-destructive committed restoration patches in canonical pre-crop space
@@ -437,7 +543,14 @@ class ImageProcessingEngine(
         val useTiling = totalPixels > tilePixelThreshold
         val step = if (useTiling) tileSize.coerceAtLeast(64) else max(fullW, fullH)
         val halo = if (useTiling) {
-            EffectsProcessor.computeRequiredHalo(settings.effects, settings.detail, fullW, fullH, settings.masks)
+            EffectsProcessor.computeRequiredHalo(
+                effects = settings.effects,
+                detail = settings.detail,
+                fullW = fullW,
+                fullH = fullH,
+                masks = settings.masks,
+                optical = settings.optical
+            )
         } else 0
 
         val prepared = preparePerPixelParams(settings)
@@ -489,6 +602,36 @@ class ImageProcessingEngine(
                     System.arraycopy(source.r, srcOff, rBuf, dstOff, extW)
                     System.arraycopy(source.g, srcOff, gBuf, dstOff, extW)
                     System.arraycopy(source.b, srcOff, bBuf, dstOff, extW)
+                }
+
+                // Stage 0.25: Linear-light optical vignetting compensation in 32-bit float precision
+                if (settings.optical.enabled && !settings.optical.vignette.isNeutral()) {
+                    OpticalVignetteProcessor.applyOpticalVignetteTile(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileW = extW,
+                        tileH = extH,
+                        originX = extX0,
+                        originY = extY0,
+                        fullW = fullW,
+                        fullH = fullH,
+                        settings = settings.optical.vignette,
+                        isAlreadyLinear = false
+                    )
+                }
+
+                // Stage 0.35: Edge-aware defringe in 32-bit float precision (no preview overlay in export)
+                if (settings.optical.enabled && !settings.optical.defringe.isNeutral()) {
+                    DefringeProcessor.applyDefringeTile(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileW = extW,
+                        tileH = extH,
+                        settings = settings.optical.defringe,
+                        showOverlay = false
+                    )
                 }
 
                 // Stage 0.5: Non-destructive committed 32-bit float restoration patches (RAW/16-bit native)
@@ -724,226 +867,34 @@ class ImageProcessingEngine(
     fun applyGeometryAndCrop(
         source: Bitmap,
         crop: CropSettings,
-        geometry: GeometrySettings
-    ): Bitmap {
-        var current = source
-
-        if (crop.rotationDegrees != 0 || crop.flipHorizontal || crop.flipVertical) {
-            val m = Matrix()
-            if (crop.rotationDegrees != 0) m.postRotate(crop.rotationDegrees.toFloat())
-            m.postScale(
-                if (crop.flipHorizontal) -1f else 1f,
-                if (crop.flipVertical) -1f else 1f
-            )
-            val next = Bitmap.createBitmap(current, 0, 0, current.width, current.height, m, true)
-            if (current !== source && next !== current) current.recycle()
-            current = next
-        }
-
-        if (abs(crop.straightenDegrees) > 0.05f) {
-            val w = current.width.toFloat()
-            val h = current.height.toFloat()
-            val rad = Math.toRadians(abs(crop.straightenDegrees).toDouble())
-            val sinA = sin(rad).toFloat()
-            val cosA = cos(rad).toFloat()
-            val scale = max((w * cosA + h * sinA) / w, (h * cosA + w * sinA) / h)
-            val out = Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            val m = Matrix().apply {
-                postTranslate(-w * 0.5f, -h * 0.5f)
-                postRotate(crop.straightenDegrees)
-                postScale(scale, scale)
-                postTranslate(w * 0.5f, h * 0.5f)
-            }
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            canvas.drawBitmap(current, m, paint)
-            if (current !== source) current.recycle()
-            current = out
-        }
-
-        if (!geometry.isNeutral()) {
-            val w = current.width.toFloat()
-            val h = current.height.toFloat()
-            val vShift = (geometry.verticalPerspective / 100f) * w * 0.16f
-            val hShift = (geometry.horizontalPerspective / 100f) * h * 0.16f
-
-            val srcPoly = floatArrayOf(0f, 0f, w, 0f, w, h, 0f, h)
-            val dstPoly = floatArrayOf(
-                max(0f, vShift), max(0f, hShift),
-                w - max(0f, vShift), max(0f, -hShift),
-                w - max(0f, -vShift), h - max(0f, -hShift),
-                max(0f, -vShift), h - max(0f, hShift)
-            )
-            val m = Matrix()
-            if (m.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)) {
-                val padScale = 1f + (abs(geometry.verticalPerspective) + abs(geometry.horizontalPerspective)) / 420f
-                m.postScale(padScale, padScale, w * 0.5f, h * 0.5f)
-                val out = Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(current, m, paint)
-                if (current !== source) current.recycle()
-                current = out
-            }
-        }
-
-        val leftPx = (crop.left.coerceIn(0f, 0.95f) * current.width).roundToInt()
-        val topPx = (crop.top.coerceIn(0f, 0.95f) * current.height).roundToInt()
-        val rightPx = (crop.right.coerceIn(0.05f, 1f) * current.width).roundToInt()
-        val bottomPx = (crop.bottom.coerceIn(0.05f, 1f) * current.height).roundToInt()
-
-        val cropW = (rightPx - leftPx).coerceAtLeast(1).coerceAtMost(current.width - leftPx)
-        val cropH = (bottomPx - topPx).coerceAtLeast(1).coerceAtMost(current.height - topPx)
-
-        if (leftPx > 0 || topPx > 0 || cropW < current.width || cropH < current.height) {
-            val cropped = Bitmap.createBitmap(current, leftPx, topPx, cropW, cropH)
-            if (current !== source && cropped !== current) current.recycle()
-            current = cropped
-        }
-
-        return current
-    }
+        geometry: GeometrySettings,
+        optical: OpticalCorrectionSettings = OpticalCorrectionSettings(),
+        quality: OpticalResamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED
+    ): Bitmap = OpticalCorrectionEngine.applyComposedToBitmapSync(
+        source = source,
+        optical = optical,
+        geometry = geometry,
+        crop = crop,
+        quality = quality
+    )
 
     /**
-     * Applies rotation (90/180/270), flips, straighten, perspective keystone, and crop directly
-     * in 32-bit float precision so 16-bit exports never lose tonal precision during geometry transforms.
+     * Applies single-pass composed optical distortion, lateral CA, perspective, rotation, flips,
+     * and crop directly in 32-bit float precision so 16-bit exports never lose tonal precision.
      */
     fun applyGeometryAndCropFloat(
         source: com.example.raw.FloatRgbBuffer,
         crop: CropSettings,
-        geometry: GeometrySettings
-    ): com.example.raw.FloatRgbBuffer {
-        var current = source
-
-        // 1. Lossless 90/180/270 rotation + horizontal/vertical flip
-        val rotNorm = ((crop.rotationDegrees % 360) + 360) % 360
-        if (rotNorm != 0 || crop.flipHorizontal || crop.flipVertical) {
-            val sw = current.width
-            val sh = current.height
-            val swap = rotNorm == 90 || rotNorm == 270
-            val dw = if (swap) sh else sw
-            val dh = if (swap) sw else sh
-            val out = com.example.raw.FloatRgbBuffer.allocate(dw, dh)
-            for (y in 0 until sh) {
-                val rowOff = y * sw
-                for (x in 0 until sw) {
-                    var nx: Int
-                    var ny: Int
-                    when (rotNorm) {
-                        90 -> {
-                            nx = sh - 1 - y
-                            ny = x
-                        }
-                        180 -> {
-                            nx = sw - 1 - x
-                            ny = sh - 1 - y
-                        }
-                        270 -> {
-                            nx = y
-                            ny = sw - 1 - x
-                        }
-                        else -> {
-                            nx = x
-                            ny = y
-                        }
-                    }
-                    if (crop.flipHorizontal) nx = dw - 1 - nx
-                    if (crop.flipVertical) ny = dh - 1 - ny
-                    val sIdx = rowOff + x
-                    val dIdx = ny * dw + nx
-                    out.r[dIdx] = current.r[sIdx]
-                    out.g[dIdx] = current.g[sIdx]
-                    out.b[dIdx] = current.b[sIdx]
-                }
-            }
-            current = out
-        }
-
-        // 2. Straighten (bilinear float resampling with auto-zoom to avoid black corners)
-        if (abs(crop.straightenDegrees) > 0.05f) {
-            val w = current.width
-            val h = current.height
-            val wf = w.toFloat()
-            val hf = h.toFloat()
-            val absRad = Math.toRadians(abs(crop.straightenDegrees).toDouble())
-            val scale = max(
-                (wf * cos(absRad).toFloat() + hf * sin(absRad).toFloat()) / wf,
-                (hf * cos(absRad).toFloat() + wf * sin(absRad).toFloat()) / hf
-            )
-            val rad = Math.toRadians((-crop.straightenDegrees).toDouble())
-            val cosR = cos(rad).toFloat() / scale
-            val sinR = sin(rad).toFloat() / scale
-            val cx = wf * 0.5f
-            val cy = hf * 0.5f
-            val out = com.example.raw.FloatRgbBuffer.allocate(w, h)
-            for (y in 0 until h) {
-                val dy = y - cy
-                val rowOff = y * w
-                for (x in 0 until w) {
-                    val dx = x - cx
-                    val sx = cx + dx * cosR - dy * sinR
-                    val sy = cy + dx * sinR + dy * cosR
-                    sampleBilinearFloat(current, sx, sy, out, rowOff + x)
-                }
-            }
-            current = out
-        }
-
-        // 3. Perspective keystone via inverse Matrix polyToPoly in float precision
-        if (!geometry.isNeutral()) {
-            val w = current.width
-            val h = current.height
-            val wf = w.toFloat()
-            val hf = h.toFloat()
-            val vShift = (geometry.verticalPerspective / 100f) * wf * 0.16f
-            val hShift = (geometry.horizontalPerspective / 100f) * hf * 0.16f
-            val srcPoly = floatArrayOf(0f, 0f, wf, 0f, wf, hf, 0f, hf)
-            val dstPoly = floatArrayOf(
-                max(0f, vShift), max(0f, hShift),
-                wf - max(0f, vShift), max(0f, -hShift),
-                wf - max(0f, -vShift), hf - max(0f, -hShift),
-                max(0f, -vShift), hf - max(0f, hShift)
-            )
-            val forward = Matrix()
-            val inverse = Matrix()
-            if (forward.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)) {
-                val padScale = 1f + (abs(geometry.verticalPerspective) + abs(geometry.horizontalPerspective)) / 420f
-                forward.postScale(padScale, padScale, wf * 0.5f, hf * 0.5f)
-                if (forward.invert(inverse)) {
-                    val m = FloatArray(9)
-                    inverse.getValues(m)
-                    val out = com.example.raw.FloatRgbBuffer.allocate(w, h)
-                    for (y in 0 until h) {
-                        val rowOff = y * w
-                        val yf = y.toFloat()
-                        for (x in 0 until w) {
-                            val xf = x.toFloat()
-                            val denom = (m[6] * xf + m[7] * yf + m[8]).takeIf { abs(it) > 1e-6f } ?: 1f
-                            val sx = (m[0] * xf + m[1] * yf + m[2]) / denom
-                            val sy = (m[3] * xf + m[4] * yf + m[5]) / denom
-                            sampleBilinearFloat(current, sx, sy, out, rowOff + x)
-                        }
-                    }
-                    current = out
-                }
-            }
-        }
-
-        // 4. Exact float crop
-        val leftPx = (crop.left.coerceIn(0f, 0.95f) * current.width).roundToInt()
-        val topPx = (crop.top.coerceIn(0f, 0.95f) * current.height).roundToInt()
-        val rightPx = (crop.right.coerceIn(0.05f, 1f) * current.width).roundToInt()
-        val bottomPx = (crop.bottom.coerceIn(0.05f, 1f) * current.height).roundToInt()
-
-        val cropW = (rightPx - leftPx).coerceAtLeast(1).coerceAtMost(current.width - leftPx)
-        val cropH = (bottomPx - topPx).coerceAtLeast(1).coerceAtMost(current.height - topPx)
-
-        if (leftPx > 0 || topPx > 0 || cropW < current.width || cropH < current.height) {
-            current = current.cropRegion(leftPx, topPx, cropW, cropH)
-        }
-
-        return current
-    }
+        geometry: GeometrySettings,
+        optical: OpticalCorrectionSettings = OpticalCorrectionSettings(),
+        quality: OpticalResamplingQuality = OpticalResamplingQuality.LANCZOS_EXPORT
+    ): com.example.raw.FloatRgbBuffer = OpticalCorrectionEngine.applyComposedToFloatBufferSync(
+        source = source,
+        optical = optical,
+        geometry = geometry,
+        crop = crop,
+        quality = quality
+    )
 
     private fun sampleBilinearFloat(
         src: com.example.raw.FloatRgbBuffer,

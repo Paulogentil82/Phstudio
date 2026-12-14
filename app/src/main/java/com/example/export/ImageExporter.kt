@@ -279,6 +279,9 @@ class ImageExporter(
             )
         }
 
+        // Explicit custom lens profile integrity guard: never silently drop a deleted custom profile on export!
+        engine.validateLensProfileStrict(adjustments)
+
         if (project.original.isRaw) {
             return renderRawForExport(project, adjustments, settings, onProgress)
         }
@@ -316,7 +319,8 @@ class ImageExporter(
                 source = floatSrc,
                 settings = adjustments,
                 applyCropAndGeometry = true,
-                strictRequireLut = true
+                strictRequireLut = true,
+                resamplingQuality = com.example.domain.model.OpticalResamplingQuality.LANCZOS_EXPORT
             ) { tileFrac ->
                 onProgress(0.20f + tileFrac * 0.48f)
             }
@@ -349,7 +353,9 @@ class ImageExporter(
                 source = source,
                 settings = adjustments,
                 applyCropAndGeometry = true,
-                strictRequireLut = true
+                strictRequireLut = true,
+                resamplingQuality = com.example.domain.model.OpticalResamplingQuality.LANCZOS_EXPORT,
+                allowDefringeOverlay = false
             ) { tileFrac ->
                 onProgress(0.20f + tileFrac * 0.48f)
             }
@@ -460,7 +466,8 @@ class ImageExporter(
             source = developed,
             settings = adjustments,
             applyCropAndGeometry = true,
-            strictRequireLut = true
+            strictRequireLut = true,
+            resamplingQuality = com.example.domain.model.OpticalResamplingQuality.LANCZOS_EXPORT
         ) { tileFrac ->
             onProgress(0.45f + tileFrac * 0.27f)
         }
@@ -687,7 +694,7 @@ class ImageExporter(
                 }
             }
 
-            dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "PH Studio Android 1.5")
+            dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "PH Studio Android 1.6")
             dstExif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             dstExif.saveAttributes()
             true
