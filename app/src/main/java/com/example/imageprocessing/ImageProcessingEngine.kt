@@ -10,6 +10,8 @@ import com.example.domain.model.CropSettings
 import com.example.domain.model.GeometrySettings
 import com.example.domain.model.MaskOverlayMode
 import com.example.lut.LutProcessingEngine
+import com.example.restoration.ImageRestorationEngine
+import com.example.restoration.RestorationAssetResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -35,7 +37,8 @@ class ImageProcessingEngine(
     private val tileSize: Int = DEFAULT_TILE_SIZE,
     private val tilePixelThreshold: Long = DEFAULT_TILE_PIXEL_THRESHOLD,
     val lutEngine: LutProcessingEngine = LutProcessingEngine(),
-    val aiMaskResolver: AiMaskResolver? = null
+    val aiMaskResolver: AiMaskResolver? = null,
+    val restorationAssetResolver: RestorationAssetResolver? = null
 ) {
 
     /**
@@ -55,6 +58,9 @@ class ImageProcessingEngine(
 
         if (strictRequireLut && !settings.lut.isNeutral() && !lutEngine.isLutResolvable(settings.lut.lutId)) {
             throw com.example.domain.model.MissingLutDependencyException(settings.lut.lutId ?: "")
+        }
+        if (strictRequireLut && !settings.restoration.isNeutral()) {
+            ImageRestorationEngine.validateRestorationAssetsStrict(settings.restoration, restorationAssetResolver)
         }
 
         val hasPixelWork = hasPixelPipelineWork(settings, overlayMaskId)
@@ -96,6 +102,9 @@ class ImageProcessingEngine(
     ): Bitmap {
         if (strictRequireLut && !settings.lut.isNeutral() && !lutEngine.isLutResolvable(settings.lut.lutId)) {
             throw com.example.domain.model.MissingLutDependencyException(settings.lut.lutId ?: "")
+        }
+        if (strictRequireLut && !settings.restoration.isNeutral()) {
+            ImageRestorationEngine.validateRestorationAssetsStrict(settings.restoration, restorationAssetResolver)
         }
         val hasPixelWork = hasPixelPipelineWork(settings, overlayMaskId)
         val output = if (!hasPixelWork) {
@@ -162,6 +171,9 @@ class ImageProcessingEngine(
         if (strictRequireLut && !settings.lut.isNeutral() && !lutEngine.isLutResolvable(settings.lut.lutId)) {
             throw com.example.domain.model.MissingLutDependencyException(settings.lut.lutId ?: "")
         }
+        if (strictRequireLut && !settings.restoration.isNeutral()) {
+            ImageRestorationEngine.validateRestorationAssetsStrict(settings.restoration, restorationAssetResolver)
+        }
 
         val hasPixelWork = hasPixelPipelineWork(settings, overlayMaskId)
         val processed = if (!hasPixelWork) {
@@ -195,6 +207,7 @@ class ImageProcessingEngine(
             !settings.effects.isNeutral() ||
             !settings.detail.isNeutral() ||
             !settings.masks.isNeutral() ||
+            !settings.restoration.isNeutral() ||
             overlayMaskId != null
 
     /**
@@ -276,6 +289,24 @@ class ImageProcessingEngine(
                     rBuf[i] = ((p shr 16) and 0xFF) / 255f
                     gBuf[i] = ((p shr 8) and 0xFF) / 255f
                     bBuf[i] = (p and 0xFF) / 255f
+                }
+
+                // Stage 0.5: Non-destructive committed restoration patches in canonical pre-crop space
+                if (!settings.restoration.isNeutral()) {
+                    ImageRestorationEngine.applyCommittedPatchesToTile(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileLeft = extX0,
+                        tileTop = extY0,
+                        tileW = extW,
+                        tileH = extH,
+                        fullW = fullW,
+                        fullH = fullH,
+                        operations = settings.restoration.activeCommittedOperations(),
+                        resolver = restorationAssetResolver,
+                        strict = strictRequireLut
+                    )
                 }
 
                 // Stages 1–6: Per-pixel color, light, curves, HSL, vibrance/sat, color grading
@@ -458,6 +489,24 @@ class ImageProcessingEngine(
                     System.arraycopy(source.r, srcOff, rBuf, dstOff, extW)
                     System.arraycopy(source.g, srcOff, gBuf, dstOff, extW)
                     System.arraycopy(source.b, srcOff, bBuf, dstOff, extW)
+                }
+
+                // Stage 0.5: Non-destructive committed 32-bit float restoration patches (RAW/16-bit native)
+                if (!settings.restoration.isNeutral()) {
+                    ImageRestorationEngine.applyCommittedPatchesToTile(
+                        rBuf = rBuf,
+                        gBuf = gBuf,
+                        bBuf = bBuf,
+                        tileLeft = extX0,
+                        tileTop = extY0,
+                        tileW = extW,
+                        tileH = extH,
+                        fullW = fullW,
+                        fullH = fullH,
+                        operations = settings.restoration.activeCommittedOperations(),
+                        resolver = restorationAssetResolver,
+                        strict = strictRequireLut
+                    )
                 }
 
                 if (prepared.needsColorPass) {

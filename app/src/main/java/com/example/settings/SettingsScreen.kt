@@ -32,7 +32,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,8 +75,17 @@ fun SettingsScreen(
     val context = LocalContext.current
     var cacheBytes by remember { mutableLongStateOf(container.projectRepository.getThumbnailCacheSizeBytes()) }
     var aiMaskCacheBytes by remember { mutableLongStateOf(container.aiMaskStore.getTotalDiskUsageBytes()) }
-    val aiCapabilities = remember { container.aiSegmentationEngine.getModelCapabilitiesStatus() }
+    var restorationBytes by remember { mutableLongStateOf(container.restorationAssetStore.getTotalDiskUsageBytes()) }
+    var restorationCount by remember { mutableIntStateOf(container.restorationAssetStore.getStoredAssetCount()) }
+    var aiCapabilities by remember { mutableStateOf(container.aiSegmentationEngine.getModelCapabilitiesStatus()) }
+    var isRefreshingAi by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        isRefreshingAi = true
+        aiCapabilities = container.aiSegmentationEngine.refreshModelCapabilitiesStatus()
+        isRefreshingAi = false
+    }
 
     val restorePresetsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -200,12 +211,44 @@ fun SettingsScreen(
                 SettingsSection(title = stringResource(R.string.settings_ai_section)) {
                     aiCapabilities.forEachIndexed { idx, cap ->
                         if (idx > 0) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(10.dp))
                         }
-                        Text(
-                            text = cap.featureNamePt,
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = cap.featureNamePt,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                color = if (cap.isBundledOffline ||
+                                    cap.state == com.example.aimask.AiModelAvailabilityState.MODEL_AVAILABLE ||
+                                    cap.state == com.example.aimask.AiModelAvailabilityState.INFERENCE_VERIFIED
+                                ) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = cap.state.labelPt,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (cap.isBundledOffline ||
+                                        cap.state == com.example.aimask.AiModelAvailabilityState.MODEL_AVAILABLE ||
+                                        cap.state == com.example.aimask.AiModelAvailabilityState.INFERENCE_VERIFIED
+                                    ) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = cap.backendNamePt,
                             style = MaterialTheme.typography.bodySmall,
@@ -215,6 +258,29 @@ fun SettingsScreen(
                             text = cap.availabilitySummaryPt,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        enabled = !isRefreshingAi,
+                        onClick = {
+                            scope.launch {
+                                isRefreshingAi = true
+                                aiCapabilities = container.aiSegmentationEngine.refreshModelCapabilitiesStatus()
+                                isRefreshingAi = false
+                                onShowMessage("Status dos modelos locais atualizado.")
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_ai_refresh_status_btn")
+                    ) {
+                        Text(
+                            if (isRefreshingAi) {
+                                "Verificando modelos..."
+                            } else {
+                                stringResource(R.string.settings_ai_refresh_status)
+                            }
                         )
                     }
                     Spacer(Modifier.height(10.dp))
@@ -244,12 +310,15 @@ fun SettingsScreen(
                                     val activeIds = buildSet {
                                         for (proj in projects) {
                                             addAll(proj.adjustments.masks.allReferencedAiMaskAssetIds())
+                                            addAll(proj.adjustments.restoration.allReferencedAiMaskAssetIds())
                                             for (entry in proj.editHistory.entries) {
                                                 addAll(entry.adjustments.masks.allReferencedAiMaskAssetIds())
+                                                addAll(entry.adjustments.restoration.allReferencedAiMaskAssetIds())
                                             }
                                             val versions = container.projectRepository.observeVersions(proj.id).first()
                                             for (v in versions) {
                                                 addAll(v.adjustments.masks.allReferencedAiMaskAssetIds())
+                                                addAll(v.adjustments.restoration.allReferencedAiMaskAssetIds())
                                             }
                                         }
                                     }
@@ -265,6 +334,59 @@ fun SettingsScreen(
                                 }
                             },
                             modifier = Modifier.testTag("settings_prune_ai_masks_btn")
+                        ) {
+                            Text("Limpar")
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(10.dp))
+                    val restorationMbText = String.format("%.2f MB", restorationBytes / (1024f * 1024f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_restoration_assets),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "$restorationCount arquivo(s) 32-bit • $restorationMbText (protegidos em projetos/histórico)",
+                                style = NumericReadoutStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val projects = container.projectRepository.allProjects.first()
+                                    val activeRestorationIds = buildSet {
+                                        for (proj in projects) {
+                                            addAll(proj.adjustments.restoration.allReferencedRestorationAssetIds())
+                                            for (entry in proj.editHistory.entries) {
+                                                addAll(entry.adjustments.restoration.allReferencedRestorationAssetIds())
+                                            }
+                                            val versions = container.projectRepository.observeVersions(proj.id).first()
+                                            for (v in versions) {
+                                                addAll(v.adjustments.restoration.allReferencedRestorationAssetIds())
+                                            }
+                                        }
+                                    }
+                                    val removed = container.restorationAssetStore.pruneOrphans(activeRestorationIds)
+                                    restorationBytes = container.restorationAssetStore.getTotalDiskUsageBytes()
+                                    restorationCount = container.restorationAssetStore.getStoredAssetCount()
+                                    onShowMessage(
+                                        if (removed > 0) {
+                                            "$removed ativo(s) de restauração órfão(s) removido(s)."
+                                        } else {
+                                            "Nenhum ativo de restauração órfão encontrado."
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_prune_restoration_assets_btn")
                         ) {
                             Text("Limpar")
                         }

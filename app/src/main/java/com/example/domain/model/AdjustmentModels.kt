@@ -485,6 +485,7 @@ data class AdjustmentSettings(
     val crop: CropSettings = CropSettings(),
     val geometry: GeometrySettings = GeometrySettings(),
     val masks: MaskSettings = MaskSettings(),
+    val restoration: RestorationSettings = RestorationSettings(),
     val appliedPresetId: String? = null,
     val presetIntensity: Float = 100f, // 0..200%
     /** Optional absolute Kelvin extracted from XMP for direct RAW white balance routing without double correction. */
@@ -497,7 +498,7 @@ data class AdjustmentSettings(
             light.isNeutral() && color.isNeutral() && curves.isNeutral() &&
             hsl.isNeutral() && colorGrading.isNeutral() && lut.isNeutral() &&
             effects.isNeutral() && detail.isNeutral() && crop.isNeutral() &&
-            geometry.isNeutral() && masks.isNeutral()
+            geometry.isNeutral() && masks.isNeutral() && restoration.isNeutral()
 
     fun scaledForPreset(intensityPercent: Float): AdjustmentSettings {
         val factor = (intensityPercent / 100f).coerceIn(0f, 2f)

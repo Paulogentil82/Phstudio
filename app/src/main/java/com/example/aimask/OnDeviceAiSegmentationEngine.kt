@@ -1,6 +1,10 @@
 package com.example.aimask
 
+import android.content.Context
 import android.graphics.Bitmap
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.moduleinstall.ModuleInstall
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
@@ -42,11 +46,31 @@ data class AiSegmentationResult(
     val warningMessagePt: String? = null
 )
 
+/**
+ * Granular on-device ML model lifecycle & availability state (PH Studio 1.5 audit resolution).
+ * Explicitly distinguishes API dependency presence, actual model provisioning, runtime errors,
+ * verified session inference, and offline fallback.
+ */
+enum class AiModelAvailabilityState(val labelPt: String) {
+    BUNDLED_OFFLINE("Embutido no APK (100% Offline)"),
+    MODEL_AVAILABLE("Modelo provisionado no dispositivo"),
+    API_INSTALLED_NOT_PROVISIONED("API instalada — modelo ainda não baixado"),
+    INITIALIZATION_FAILED("Falha na inicialização do modelo"),
+    INFERENCE_VERIFIED("Inferência executada com sucesso"),
+    OFFLINE_FALLBACK_ACTIVE("Fallback offline ativo"),
+    UNAVAILABLE("Indisponível neste dispositivo")
+}
+
 data class AiModelCapabilityStatus(
     val featureNamePt: String,
     val backendNamePt: String,
     val availabilitySummaryPt: String,
-    val isBundledOffline: Boolean
+    val isBundledOffline: Boolean,
+    val state: AiModelAvailabilityState = if (isBundledOffline) {
+        AiModelAvailabilityState.BUNDLED_OFFLINE
+    } else {
+        AiModelAvailabilityState.API_INSTALLED_NOT_PROVISIONED
+    }
 )
 
 /**
@@ -58,6 +82,18 @@ interface AiSegmentationBackend {
     suspend fun runSubjectSegmentation(inputBitmap: Bitmap): Result<Pair<FloatMaskBuffer, List<DetectedSubjectCandidate>>>
     fun isSelfieModelBundled(): Boolean
     fun isSubjectApiPresent(): Boolean
+
+    /**
+     * Performs genuine runtime availability probing for dynamically provisioned Play Services models
+     * (never assuming that having the API dependency means the model weights are downloaded).
+     */
+    suspend fun probeSubjectModelState(): AiModelAvailabilityState =
+        if (isSubjectApiPresent()) {
+            AiModelAvailabilityState.API_INSTALLED_NOT_PROVISIONED
+        } else {
+            AiModelAvailabilityState.UNAVAILABLE
+        }
+
     fun close() {}
 }
 
@@ -65,8 +101,19 @@ interface AiSegmentationBackend {
  * Production on-device backend powered by:
  * 1. Google ML Kit Selfie Segmentation (`com.google.mlkit:segmentation-selfie`) — bundled offline TFLite model.
  * 2. Google ML Kit Subject Segmentation (`play-services-mlkit-subject-segmentation`) — Play Services on-device model.
+ *
+ * Uses official [ModuleInstall] API to detect whether Play Services has actually provisioned the
+ * Subject Segmentation model weights rather than blindly reporting availability.
  */
-class MlKitOnDeviceBackend : AiSegmentationBackend {
+class MlKitOnDeviceBackend(
+    private val appContext: Context? = null
+) : AiSegmentationBackend {
+
+    @Volatile
+    private var selfieInitError: String? = null
+
+    @Volatile
+    private var subjectInitError: String? = null
 
     private val selfieSegmenter: Segmenter by lazy {
         val options = SelfieSegmenterOptions.Builder()
@@ -86,13 +133,51 @@ class MlKitOnDeviceBackend : AiSegmentationBackend {
         SubjectSegmentation.getClient(options)
     }
 
-    override fun isSelfieModelBundled(): Boolean = true
+    override fun isSelfieModelBundled(): Boolean = runCatching {
+        Class.forName("com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions")
+        true
+    }.getOrDefault(false)
 
-    override fun isSubjectApiPresent(): Boolean = true
+    override fun isSubjectApiPresent(): Boolean = runCatching {
+        Class.forName("com.google.mlkit.vision.segmentation.subject.SubjectSegmentation")
+        true
+    }.getOrDefault(false)
+
+    override suspend fun probeSubjectModelState(): AiModelAvailabilityState {
+        if (!isSubjectApiPresent()) return AiModelAvailabilityState.UNAVAILABLE
+        val ctx = appContext ?: return AiModelAvailabilityState.API_INSTALLED_NOT_PROVISIONED
+
+        val gmsStatus = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(ctx)
+        }.getOrDefault(ConnectionResult.SERVICE_MISSING)
+
+        if (gmsStatus != ConnectionResult.SUCCESS) {
+            return AiModelAvailabilityState.UNAVAILABLE
+        }
+
+        return runCatching {
+            val moduleInstallClient = ModuleInstall.getClient(ctx)
+            val response = moduleInstallClient.areModulesAvailable(subjectSegmenter).awaitCancellable()
+            if (response.areModulesAvailable()) {
+                AiModelAvailabilityState.MODEL_AVAILABLE
+            } else {
+                AiModelAvailabilityState.API_INSTALLED_NOT_PROVISIONED
+            }
+        }.getOrElse { err ->
+            subjectInitError = err.localizedMessage
+            AiModelAvailabilityState.INITIALIZATION_FAILED
+        }
+    }
 
     override suspend fun runPersonSegmentation(inputBitmap: Bitmap): Result<FloatMaskBuffer> = runCatching {
+        val segmenter = try {
+            selfieSegmenter
+        } catch (t: Throwable) {
+            selfieInitError = t.localizedMessage
+            throw t
+        }
         val inputImage = InputImage.fromBitmap(inputBitmap, 0)
-        val mask = selfieSegmenter.process(inputImage).awaitCancellable()
+        val mask = segmenter.process(inputImage).awaitCancellable()
         val w = mask.width
         val h = mask.height
         val buffer = mask.buffer
@@ -107,8 +192,14 @@ class MlKitOnDeviceBackend : AiSegmentationBackend {
     override suspend fun runSubjectSegmentation(
         inputBitmap: Bitmap
     ): Result<Pair<FloatMaskBuffer, List<DetectedSubjectCandidate>>> = runCatching {
+        val segmenter = try {
+            subjectSegmenter
+        } catch (t: Throwable) {
+            subjectInitError = t.localizedMessage
+            throw t
+        }
         val inputImage = InputImage.fromBitmap(inputBitmap, 0)
-        val result = subjectSegmenter.process(inputImage).awaitCancellable()
+        val result = segmenter.process(inputImage).awaitCancellable()
         val w = inputBitmap.width
         val h = inputBitmap.height
         val fgBuf = result.foregroundConfidenceMask
@@ -178,16 +269,42 @@ private suspend fun <T> Task<T>.awaitCancellable(): T = suspendCancellableCorout
 }
 
 /**
- * Memory-safe, coroutine-cancellable on-device AI segmentation coordinator for PH Studio 1.4.
+ * Memory-safe, coroutine-cancellable on-device AI segmentation coordinator for PH Studio 1.5.
  *
- * Scales input images to an optimal working resolution (`maxInferenceEdge = 768px`) so high-res
- * 12 MP–108 MP photos and developed RAW/DNG buffers segment quickly without OOM, then refines
- * edges with guided filtering so masks stay sharp when applied at full export resolution.
+ * Tracks genuine runtime model availability and inference outcomes so Settings and the editor
+ * always report truthful provenance (never claiming a Play Services module is bundled in APK).
  */
 class OnDeviceAiSegmentationEngine(
     private val backend: AiSegmentationBackend = MlKitOnDeviceBackend(),
     private val maxInferenceEdge: Int = 768
 ) {
+
+    @Volatile
+    private var lastProbedSubjectState: AiModelAvailabilityState? = null
+
+    @Volatile
+    private var selfieInferenceVerified: Boolean = false
+
+    @Volatile
+    private var subjectInferenceVerified: Boolean = false
+
+    @Volatile
+    private var offlineFallbackUsedForSubject: Boolean = false
+
+    @Volatile
+    private var lastSubjectFailureReason: String? = null
+
+    @Volatile
+    private var lastSelfieFailureReason: String? = null
+
+    /**
+     * Queries genuine on-device model availability via [AiSegmentationBackend.probeSubjectModelState]
+     * and returns up-to-date status entries for Settings UI and diagnostics.
+     */
+    suspend fun refreshModelCapabilitiesStatus(): List<AiModelCapabilityStatus> = withContext(Dispatchers.IO) {
+        lastProbedSubjectState = backend.probeSubjectModelState()
+        getModelCapabilitiesStatus()
+    }
 
     suspend fun segmentPerson(sourceBitmap: Bitmap): Result<AiSegmentationResult> = withContext(Dispatchers.Default) {
         runCatching {
@@ -195,11 +312,14 @@ class OnDeviceAiSegmentationEngine(
             val workBmp = prepareInferenceBitmap(sourceBitmap)
             try {
                 val rawMask = backend.runPersonSegmentation(workBmp).getOrElse { err ->
+                    lastSelfieFailureReason = err.localizedMessage
                     throw IllegalStateException(
                         "Falha na segmentação de pessoa (ML Kit Selfie): ${err.localizedMessage ?: "modelo indisponível"}",
                         err
                     )
                 }
+                selfieInferenceVerified = true
+                lastSelfieFailureReason = null
                 coroutineContext.ensureActive()
                 val coverage = rawMask.coveragePercent(0.5f)
                 if (coverage < 1) {
@@ -224,6 +344,9 @@ class OnDeviceAiSegmentationEngine(
             try {
                 val subjectAttempt = backend.runSubjectSegmentation(workBmp)
                 if (subjectAttempt.isSuccess) {
+                    subjectInferenceVerified = true
+                    offlineFallbackUsedForSubject = false
+                    lastSubjectFailureReason = null
                     val (fgMask, _) = subjectAttempt.getOrThrow()
                     val cov = fgMask.coveragePercent(0.5f)
                     if (cov >= 1) {
@@ -234,20 +357,24 @@ class OnDeviceAiSegmentationEngine(
                             coveragePercent = cov
                         )
                     }
+                } else {
+                    lastSubjectFailureReason = subjectAttempt.exceptionOrNull()?.localizedMessage
                 }
                 coroutineContext.ensureActive()
                 // Truthful fallback: try bundled offline ML Kit Selfie Segmentation if Subject model isn't ready
                 val personFallback = backend.runPersonSegmentation(workBmp)
                 if (personFallback.isSuccess) {
+                    selfieInferenceVerified = true
+                    offlineFallbackUsedForSubject = true
                     val pMask = personFallback.getOrThrow()
                     val cov = pMask.coveragePercent(0.5f)
                     if (cov >= 1) {
                         return@runCatching AiSegmentationResult(
                             mask = pMask,
-                            sourceLabelPt = "ML Kit Selfie (Fallback Offline)",
+                            sourceLabelPt = "ML Kit Selfie (Fallback Offline — Pessoa)",
                             usedNeuralModel = true,
                             coveragePercent = cov,
-                            warningMessagePt = "Modelo Subject do Play Services indisponível; usada segmentação offline de pessoa."
+                            warningMessagePt = "Modelo Subject do Play Services indisponível; usada segmentação offline somente de pessoa."
                         )
                     }
                 }
@@ -285,7 +412,6 @@ class OnDeviceAiSegmentationEngine(
             coroutineContext.ensureActive()
             val workBmp = prepareInferenceBitmap(sourceBitmap)
             try {
-                // Attempt to obtain foreground subject/person mask to exclude foreground objects from sky
                 val fgMask = backend.runSubjectSegmentation(workBmp).getOrNull()?.first
                     ?: backend.runPersonSegmentation(workBmp).getOrNull()
 
@@ -312,12 +438,6 @@ class OnDeviceAiSegmentationEngine(
         }
     }
 
-    /**
-     * Interactive object selection at normalized tap coordinate `(tapX, tapY)`:
-     * 1. Tries ML Kit Multi-Subject detection first and selects the detected subject containing the tap.
-     * 2. If no ML subject matches the tapped point (or Play Services model isn't ready), runs
-     *    edge-aware [InteractiveRegionSegmenter] around the tapped point with honest provenance.
-     */
     suspend fun segmentInteractiveObject(
         sourceBitmap: Bitmap,
         normalizedX: Float,
@@ -331,11 +451,11 @@ class OnDeviceAiSegmentationEngine(
             try {
                 val subjectAttempt = backend.runSubjectSegmentation(workBmp).getOrNull()
                 if (subjectAttempt != null) {
+                    subjectInferenceVerified = true
                     val (fgMask, candidates) = subjectAttempt
                     val tx = (nx * (workBmp.width - 1)).roundToInt()
                     val ty = (ny * (workBmp.height - 1)).roundToInt()
 
-                    // Pick the individual detected subject with highest confidence at the tap point
                     val bestCandidate = candidates
                         .map { it to it.fullFrameMask.sampleBilinear(nx, ny) }
                         .filter { (cand, conf) ->
@@ -354,7 +474,6 @@ class OnDeviceAiSegmentationEngine(
                         )
                     }
 
-                    // If user tapped directly on the combined foreground mask (single-subject scene)
                     if (fgMask.sampleBilinear(nx, ny) >= 0.55f && candidates.size <= 1) {
                         return@runCatching AiSegmentationResult(
                             mask = fgMask,
@@ -366,7 +485,6 @@ class OnDeviceAiSegmentationEngine(
                 }
 
                 coroutineContext.ensureActive()
-                // Edge-aware interactive region segmentation around tap point for secondary objects/props
                 val regionMask = InteractiveRegionSegmenter.segmentAroundPoint(workBmp, nx, ny)
                 val cov = regionMask.coveragePercent(0.45f)
                 if (cov < 1) {
@@ -384,40 +502,79 @@ class OnDeviceAiSegmentationEngine(
         }
     }
 
-    fun getModelCapabilitiesStatus(): List<AiModelCapabilityStatus> = listOf(
-        AiModelCapabilityStatus(
-            featureNamePt = "Seleção de Pessoa / Retrato",
-            backendNamePt = "Google ML Kit Selfie Segmentation (16.0.0-beta6)",
-            availabilitySummaryPt = if (backend.isSelfieModelBundled()) {
-                "Modelo TFLite embutido no APK — 100% offline"
-            } else {
-                "Indisponível"
-            },
-            isBundledOffline = backend.isSelfieModelBundled()
-        ),
-        AiModelCapabilityStatus(
-            featureNamePt = "Assunto, Fundo e Múltiplos Objetos",
-            backendNamePt = "Google ML Kit Subject Segmentation (Play Services)",
-            availabilitySummaryPt = if (backend.isSubjectApiPresent()) {
-                "Inferência local no dispositivo (modelo baixado uma vez pelo Play Services; fallback automático para Selfie Offline)"
-            } else {
-                "Indisponível neste dispositivo"
-            },
-            isBundledOffline = false
-        ),
-        AiModelCapabilityStatus(
-            featureNamePt = "Seleção de Céu",
-            backendNamePt = "Análise Computacional de Horizonte + Exclusão de Assunto IA",
-            availabilitySummaryPt = "100% offline (sem modelo neural dedicado de céu embutido — consulte docs/ON_DEVICE_ML_MODELS_SETUP.md)",
-            isBundledOffline = true
-        ),
-        AiModelCapabilityStatus(
-            featureNamePt = "Seleção Interativa por Toque",
-            backendNamePt = "ML Kit Multi-Subject + Segmentação Interativa Sensível a Bordas",
-            availabilitySummaryPt = "100% local com refinamento guiado por bordas",
-            isBundledOffline = true
+    fun getModelCapabilitiesStatus(): List<AiModelCapabilityStatus> {
+        val selfieState = when {
+            selfieInferenceVerified -> AiModelAvailabilityState.INFERENCE_VERIFIED
+            lastSelfieFailureReason != null -> AiModelAvailabilityState.INITIALIZATION_FAILED
+            backend.isSelfieModelBundled() -> AiModelAvailabilityState.BUNDLED_OFFLINE
+            else -> AiModelAvailabilityState.UNAVAILABLE
+        }
+        val selfieSummary = when (selfieState) {
+            AiModelAvailabilityState.INFERENCE_VERIFIED ->
+                "Modelo TFLite embutido no APK — inferência executada com sucesso nesta sessão"
+            AiModelAvailabilityState.INITIALIZATION_FAILED ->
+                "Falha na inicialização: ${lastSelfieFailureReason ?: "erro interno"}"
+            AiModelAvailabilityState.BUNDLED_OFFLINE ->
+                "Modelo TFLite embutido no APK — 100% offline (pronto imediatamente após instalação)"
+            else -> "Indisponível neste dispositivo"
+        }
+
+        val subjectState = when {
+            subjectInferenceVerified -> AiModelAvailabilityState.INFERENCE_VERIFIED
+            offlineFallbackUsedForSubject -> AiModelAvailabilityState.OFFLINE_FALLBACK_ACTIVE
+            lastSubjectFailureReason != null -> AiModelAvailabilityState.INITIALIZATION_FAILED
+            lastProbedSubjectState != null -> lastProbedSubjectState!!
+            backend.isSubjectApiPresent() -> AiModelAvailabilityState.API_INSTALLED_NOT_PROVISIONED
+            else -> AiModelAvailabilityState.UNAVAILABLE
+        }
+        val subjectSummary = when (subjectState) {
+            AiModelAvailabilityState.INFERENCE_VERIFIED ->
+                "Modelo Play Services provisionado — inferência local executada com sucesso"
+            AiModelAvailabilityState.MODEL_AVAILABLE ->
+                "Modelo Play Services baixado e disponível localmente (não embutido no APK)"
+            AiModelAvailabilityState.API_INSTALLED_NOT_PROVISIONED ->
+                "Dependência API instalada; pesos do modelo ainda não provisionados pelo Play Services (fallback offline somente para pessoa)"
+            AiModelAvailabilityState.OFFLINE_FALLBACK_ACTIVE ->
+                "Fallback offline ativo (ML Kit Selfie — somente pessoa). Modelo geral Subject indisponível"
+            AiModelAvailabilityState.INITIALIZATION_FAILED ->
+                "Falha ao inicializar Subject Segmentation (${lastSubjectFailureReason ?: "Play Services indisponível"}); fallback offline para pessoa"
+            AiModelAvailabilityState.UNAVAILABLE ->
+                "Google Play Services ausente ou API indisponível; apenas fallback offline de pessoa"
+            AiModelAvailabilityState.BUNDLED_OFFLINE ->
+                "Disponível offline"
+        }
+
+        return listOf(
+            AiModelCapabilityStatus(
+                featureNamePt = "Seleção de Pessoa / Retrato",
+                backendNamePt = "Google ML Kit Selfie Segmentation (16.0.0-beta6)",
+                availabilitySummaryPt = selfieSummary,
+                isBundledOffline = backend.isSelfieModelBundled(),
+                state = selfieState
+            ),
+            AiModelCapabilityStatus(
+                featureNamePt = "Assunto Geral, Fundo e Múltiplos Objetos",
+                backendNamePt = "Google ML Kit Subject Segmentation (Play Services)",
+                availabilitySummaryPt = subjectSummary,
+                isBundledOffline = false,
+                state = subjectState
+            ),
+            AiModelCapabilityStatus(
+                featureNamePt = "Seleção de Céu",
+                backendNamePt = "Análise Computacional de Horizonte + Exclusão de Assunto IA",
+                availabilitySummaryPt = "100% offline (sem modelo neural dedicado de céu embutido — consulte docs/ON_DEVICE_ML_MODELS_SETUP.md)",
+                isBundledOffline = true,
+                state = AiModelAvailabilityState.BUNDLED_OFFLINE
+            ),
+            AiModelCapabilityStatus(
+                featureNamePt = "Seleção Interativa por Toque",
+                backendNamePt = "ML Kit Multi-Subject + Segmentação Interativa Sensível a Bordas",
+                availabilitySummaryPt = "100% local com refinamento guiado por bordas",
+                isBundledOffline = true,
+                state = AiModelAvailabilityState.BUNDLED_OFFLINE
+            )
         )
-    )
+    }
 
     fun close() = backend.close()
 

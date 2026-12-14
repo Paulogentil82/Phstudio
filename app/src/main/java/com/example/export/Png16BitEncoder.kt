@@ -54,7 +54,7 @@ object Png16BitEncoder {
             writeChunk(bos, "sRGB", byteArrayOf(0), 0, 1)
         }
 
-        val softwareBytes = "Software\u0000PH Studio Android 1.3".toByteArray(Charsets.ISO_8859_1)
+        val softwareBytes = "Software\u0000PH Studio Android 1.5".toByteArray(Charsets.ISO_8859_1)
         writeChunk(bos, "tEXt", softwareBytes, 0, softwareBytes.size)
 
         // Stream filtered 16-bit RGB scanlines through zlib Deflater into 64 KB IDAT chunks

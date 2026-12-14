@@ -47,8 +47,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.CropSettings
 import com.example.domain.model.MaskType
+import com.example.domain.model.RestorationToolType
 import com.example.imageprocessing.RuntimeShaderPreview
 import com.example.ui.theme.NumericReadoutStyle
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -63,6 +65,10 @@ fun EditorCanvas(
     onBrushStroke: (Float, Float) -> Unit,
     onBrushCommit: () -> Unit,
     onTapAiObject: (Float, Float) -> Unit,
+    onRestorationStroke: (Float, Float) -> Unit = { _, _ -> },
+    onRestorationLassoPoint: (Float, Float) -> Unit = { _, _ -> },
+    onRestorationSpotTap: (Float, Float) -> Unit = { _, _ -> },
+    onRestorationPickSource: (Float, Float) -> Unit = { _, _ -> },
     onGpuFallback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -76,6 +82,7 @@ fun EditorCanvas(
         (activeMask.type == MaskType.BRUSH || uiState.isRefinementBrushActive) &&
         !uiState.isAiObjectSelectActive
     val isCropMode = uiState.selectedTool == EditorToolCategory.CROP
+    val isRestorationMode = uiState.selectedTool == EditorToolCategory.RESTORATION && !uiState.isSplitCompare
 
     BoxWithConstraints(
         modifier = modifier
@@ -177,6 +184,54 @@ fun EditorCanvas(
                 )
             }
 
+            isRestorationMode && uiState.restorationIsPickingSource -> Modifier.pointerInput(imageRect) {
+                detectTapGestures { offset ->
+                    val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                    val ny = ((offset.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                    onRestorationPickSource(nx, ny)
+                }
+            }
+
+            isRestorationMode && uiState.restorationTool == RestorationToolType.SPOT_REMOVAL -> Modifier.pointerInput(imageRect) {
+                detectTapGestures { offset ->
+                    val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                    val ny = ((offset.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                    onRestorationSpotTap(nx, ny)
+                }
+            }
+
+            isRestorationMode && uiState.restorationIsLassoMode -> Modifier.pointerInput(imageRect, uiState.restorationTool) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                        val ny = ((offset.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                        onRestorationLassoPoint(nx, ny)
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val nx = ((change.position.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                        val ny = ((change.position.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                        onRestorationLassoPoint(nx, ny)
+                    }
+                )
+            }
+
+            isRestorationMode -> Modifier.pointerInput(imageRect, uiState.restorationTool, uiState.restorationIsEraser) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                        val ny = ((offset.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                        onRestorationStroke(nx, ny)
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val nx = ((change.position.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                        val ny = ((change.position.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                        onRestorationStroke(nx, ny)
+                    }
+                )
+            }
+
             isCropMode -> Modifier // handled by CropOverlay below
 
             uiState.isSplitCompare -> Modifier.pointerInput(boxW) {
@@ -246,11 +301,18 @@ fun EditorCanvas(
                         .fillMaxSize()
                         .graphicsLayer {
                             renderEffect = activeGpuEffect
-                            scaleX = if (isCropMode) 1f else zoom
-                            scaleY = if (isCropMode) 1f else zoom
-                            translationX = if (isCropMode) 0f else pan.x
-                            translationY = if (isCropMode) 0f else pan.y
+                            scaleX = if (isCropMode || isRestorationMode) 1f else zoom
+                            scaleY = if (isCropMode || isRestorationMode) 1f else zoom
+                            translationX = if (isCropMode || isRestorationMode) 0f else pan.x
+                            translationY = if (isCropMode || isRestorationMode) 0f else pan.y
                         }
+                )
+            }
+
+            if (isRestorationMode) {
+                RestorationCanvasOverlay(
+                    uiState = uiState,
+                    imageRect = imageRect
                 )
             }
 
@@ -351,6 +413,29 @@ fun EditorCanvas(
                     text = uiState.aiMaskingLabel ?: stringResource(R.string.mask_ai_processing),
                     style = MaterialTheme.typography.labelMedium,
                     color = Color(0xFF38BDF8)
+                )
+            }
+        } else if (isRestorationMode) {
+            val prompt = when {
+                uiState.restorationIsPickingSource -> "Toque na foto para definir o ponto de origem"
+                uiState.restorationTool == RestorationToolType.SPOT_REMOVAL -> "Toque sobre uma mancha ou poeira para remover"
+                uiState.restorationIsLassoMode -> "Desenhe o contorno da área e toque em Aplicar"
+                uiState.restorationIsEraser -> "Arraste para apagar a seleção de recuperação"
+                else -> "Pinte sobre o objeto/área e toque em Aplicar"
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.80f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("editor_restoration_prompt_badge")
+            ) {
+                Text(
+                    text = prompt,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (uiState.restorationIsPickingSource) Color(0xFF4ADE80) else Color.White
                 )
             }
         } else if (isBrushMode) {
@@ -641,5 +726,72 @@ private fun CropInteractiveOverlay(
         // Bottom-right
         drawLine(accent, Offset(right, bottom), Offset(right - cornerLen, bottom), strokeW)
         drawLine(accent, Offset(right, bottom), Offset(right, bottom - cornerLen), strokeW)
+    }
+}
+
+@Composable
+private fun RestorationCanvasOverlay(
+    uiState: EditorUiState,
+    imageRect: Rect
+) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val longEdgePx = max(imageRect.width, imageRect.height)
+
+        // 1. Draft brush strokes in translucent ruby red
+        for (st in uiState.restorationDraftStrokes) {
+            val cx = imageRect.left + st.x * imageRect.width
+            val cy = imageRect.top + st.y * imageRect.height
+            val rad = max(4f, st.radius * longEdgePx)
+            drawCircle(
+                color = if (st.isEraser) Color(0x66000000) else Color(0x66EF4444),
+                radius = rad,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = if (st.isEraser) Color.White else Color(0xCCEF4444),
+                radius = rad,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.5f)
+            )
+        }
+
+        // 2. Draft freehand lasso polygon
+        val lasso = uiState.restorationDraftLasso
+        if (lasso.size >= 2) {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(imageRect.left + lasso[0].x * imageRect.width, imageRect.top + lasso[0].y * imageRect.height)
+                for (i in 1 until lasso.size) {
+                    lineTo(imageRect.left + lasso[i].x * imageRect.width, imageRect.top + lasso[i].y * imageRect.height)
+                }
+                if (lasso.size >= 3) close()
+            }
+            drawPath(path = path, color = Color(0x44EF4444))
+            drawPath(path = path, color = Color(0xFF38BDF8), style = Stroke(width = 2.5f))
+        }
+
+        // 3. Source crosshair indicator & target link line (Clone / Healing / Patch)
+        val sxNorm = uiState.restorationSourceX
+        val syNorm = uiState.restorationSourceY
+        if (sxNorm != null && syNorm != null) {
+            val sx = imageRect.left + sxNorm * imageRect.width
+            val sy = imageRect.top + syNorm * imageRect.height
+            val srcCenter = Offset(sx, sy)
+            val srcColor = Color(0xFF22C55E)
+            drawCircle(color = srcColor, radius = 16f, center = srcCenter, style = Stroke(width = 2.5f))
+            drawLine(srcColor, Offset(sx - 22f, sy), Offset(sx + 22f, sy), strokeWidth = 2f)
+            drawLine(srcColor, Offset(sx, sy - 22f), Offset(sx, sy + 22f), strokeWidth = 2f)
+
+            val firstTarget = uiState.restorationDraftStrokes.firstOrNull { !it.isEraser }
+            if (firstTarget != null) {
+                val tx = imageRect.left + firstTarget.x * imageRect.width
+                val ty = imageRect.top + firstTarget.y * imageRect.height
+                drawLine(
+                    color = Color(0xAA22C55E),
+                    start = srcCenter,
+                    end = Offset(tx, ty),
+                    strokeWidth = 2f
+                )
+            }
+        }
     }
 }

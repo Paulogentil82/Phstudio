@@ -281,6 +281,35 @@
     <string name="settings_ai_section">IA no Dispositivo e Máscaras</string>
     <string name="settings_clear_ai_masks">Limpar cache de máscaras IA não utilizadas</string>
 
+    <!-- PH Studio 1.5: Object Removal, Healing, Cloning & Image Restoration -->
+    <string name="tool_restoration">Recuperação</string>
+    <string name="restoration_apply">Aplicar</string>
+    <string name="restoration_clear_selection">Limpar seleção</string>
+    <string name="restoration_cancel">Cancelar</string>
+    <string name="restoration_pick_source">Definir origem</string>
+    <string name="restoration_auto_source">Origem automática</string>
+    <string name="restoration_use_ai_mask">Usar máscara IA</string>
+    <string name="restoration_try_variant">Nova variação</string>
+    <string name="restoration_quality_label">Modo de processamento</string>
+    <string name="restoration_brush_size">Tamanho do pincel</string>
+    <string name="restoration_feather">Suavização de bordas</string>
+    <string name="restoration_strength">Força</string>
+    <string name="restoration_opacity">Opacidade</string>
+    <string name="restoration_color_adapt">Adaptação de cor</string>
+    <string name="restoration_clone_aligned">Amostragem alinhada</string>
+    <string name="restoration_clone_flow">Fluxo</string>
+    <string name="restoration_clone_rotation">Rotação da origem</string>
+    <string name="restoration_clone_scale">Escala da origem</string>
+    <string name="restoration_clone_flip">Espelhar origem H</string>
+    <string name="restoration_lasso_mode">Laço livre</string>
+    <string name="restoration_damage_dust">Poeira e manchas</string>
+    <string name="restoration_damage_scratch">Riscos finos</string>
+    <string name="restoration_damage_contrast">Recuperar contraste local</string>
+    <string name="restoration_damage_fade">Corrigir desbotamento local</string>
+    <string name="restoration_layers_title">Camadas de recuperação</string>
+    <string name="settings_restoration_assets">Ativos de restauração não utilizados</string>
+    <string name="settings_ai_refresh_status">Verificar disponibilidade</string>
+
     <!-- Errors & Messages -->
     <string name="error_image_load">Não foi possível carregar a imagem. Verifique se o arquivo original ainda existe ou se o formato é suportado.</string>
     <string name="error_permission_camera">Permissão de câmera necessária para capturar fotografias.</string>

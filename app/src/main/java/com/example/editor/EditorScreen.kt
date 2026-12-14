@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Deblur
 import androidx.compose.material.icons.filled.FilterVintage
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.MoreVert
@@ -331,6 +332,10 @@ fun EditorScreen(
                         onCommitCrop = { editorViewModel.commitAdjustment("Corte") },
                         onBrushStroke = { x, y -> editorViewModel.addBrushStrokePoint(x, y) },
                         onBrushCommit = { editorViewModel.commitAdjustment("Traço de pincel") },
+                        onRestorationStroke = { x, y -> editorViewModel.addRestorationStrokePoint(x, y) },
+                        onRestorationLassoPoint = { x, y -> editorViewModel.addRestorationLassoPoint(x, y) },
+                        onRestorationSpotTap = { x, y -> editorViewModel.applySpotRemovalAt(x, y) },
+                        onRestorationPickSource = { x, y -> editorViewModel.setRestorationSourcePoint(x, y) },
                         onGpuFallback = { editorViewModel.onGpuShaderFallback() }
                     )
                 }
@@ -586,6 +591,34 @@ fun EditorScreen(
                                 onDuplicateMask = { editorViewModel.duplicateMask(it) },
                                 onDeleteMask = { editorViewModel.deleteMask(it) }
                             )
+                            EditorToolCategory.RESTORATION -> RestorationToolPanel(
+                                uiState = uiState,
+                                onSelectToolType = { editorViewModel.selectRestorationTool(it) },
+                                onSelectQuality = { editorViewModel.setRestorationQuality(it) },
+                                onBrushSizeChange = { editorViewModel.setRestorationBrushSize(it) },
+                                onFeatherChange = { editorViewModel.setRestorationFeather(it) },
+                                onStrengthChange = { editorViewModel.setRestorationStrength(it) },
+                                onOpacityChange = { editorViewModel.setRestorationOpacity(it) },
+                                onColorAdaptationChange = { editorViewModel.setRestorationColorAdaptation(it) },
+                                onToggleAutoSource = { editorViewModel.setRestorationAutoSource(it) },
+                                onTogglePickSource = { editorViewModel.toggleRestorationPickSource() },
+                                onToggleLassoMode = { editorViewModel.setRestorationLassoMode(it) },
+                                onToggleEraser = { editorViewModel.setRestorationEraser(it) },
+                                onUpdateCloneTransform = { editorViewModel.updateRestorationCloneTransform(it) },
+                                onUpdateDamageParams = { editorViewModel.updateRestorationDamageParams(it) },
+                                onUseAiMaskSelection = { id, name -> editorViewModel.useAiMaskForRestoration(id, name) },
+                                onApplyRestoration = { editorViewModel.applyCurrentRestoration() },
+                                onCancelRestoration = { editorViewModel.cancelRestoration() },
+                                onClearDraft = { editorViewModel.clearRestorationDraft() },
+                                onSelectOperation = { editorViewModel.selectRestorationOperation(it) },
+                                onToggleOperationEnabled = { editorViewModel.toggleRestorationOperationEnabled(it) },
+                                onUpdateOperationOpacity = { id, op, commit ->
+                                    editorViewModel.updateRestorationOperationOpacity(id, op, commit)
+                                },
+                                onRetryOperationVariant = { editorViewModel.retryRestorationVariant(it) },
+                                onMoveOperation = { id, delta -> editorViewModel.moveRestorationOperation(id, delta) },
+                                onDeleteOperation = { editorViewModel.deleteRestorationOperation(it) }
+                            )
                         }
                     }
 
@@ -706,4 +739,5 @@ private fun toolIcon(tool: EditorToolCategory): ImageVector = when (tool) {
     EditorToolCategory.GEOMETRY -> Icons.Default.Straighten
     EditorToolCategory.CROP -> Icons.Default.Crop
     EditorToolCategory.MASKS -> Icons.Default.Brush
+    EditorToolCategory.RESTORATION -> Icons.Default.Healing
 }

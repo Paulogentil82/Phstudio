@@ -2,6 +2,7 @@ package com.example.core
 
 import android.content.Context
 import com.example.aimask.AiMaskStore
+import com.example.aimask.MlKitOnDeviceBackend
 import com.example.aimask.OnDeviceAiSegmentationEngine
 import com.example.data.database.PhStudioDatabase
 import com.example.data.preferences.PreferencesRepository
@@ -14,6 +15,8 @@ import com.example.export.ImageExporter
 import com.example.imageprocessing.ImageProcessingEngine
 import com.example.lut.LutProcessingEngine
 import com.example.presets.PresetPackageManager
+import com.example.restoration.ImageRestorationEngine
+import com.example.restoration.RestorationAssetStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,8 +33,14 @@ class AppContainer(context: Context) {
     val serializer = AdjustmentJsonSerializer()
     val lutEngine = LutProcessingEngine()
     val aiMaskStore = AiMaskStore(appContext)
-    val aiSegmentationEngine = OnDeviceAiSegmentationEngine()
-    val engine = ImageProcessingEngine(lutEngine = lutEngine, aiMaskResolver = aiMaskStore)
+    val aiSegmentationEngine = OnDeviceAiSegmentationEngine(MlKitOnDeviceBackend(appContext))
+    val restorationAssetStore = RestorationAssetStore(appContext)
+    val restorationEngine = ImageRestorationEngine(restorationAssetStore, aiMaskStore)
+    val engine = ImageProcessingEngine(
+        lutEngine = lutEngine,
+        aiMaskResolver = aiMaskStore,
+        restorationAssetResolver = restorationAssetStore
+    )
     val database = PhStudioDatabase.getInstance(appContext)
     val preferencesRepository = PreferencesRepository(appContext)
     val projectRepository = ProjectRepository(

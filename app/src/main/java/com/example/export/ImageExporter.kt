@@ -271,6 +271,14 @@ class ImageExporter(
             throw MissingLutDependencyException(adjustments.lut.lutId ?: "")
         }
 
+        // Explicit restoration asset integrity guard: never silently export missing/corrupted restoration data!
+        if (!adjustments.restoration.isNeutral()) {
+            com.example.restoration.ImageRestorationEngine.validateRestorationAssetsStrict(
+                adjustments.restoration,
+                engine.restorationAssetResolver
+            )
+        }
+
         if (project.original.isRaw) {
             return renderRawForExport(project, adjustments, settings, onProgress)
         }
@@ -679,7 +687,7 @@ class ImageExporter(
                 }
             }
 
-            dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "PH Studio Android 1.3")
+            dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "PH Studio Android 1.5")
             dstExif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             dstExif.saveAttributes()
             true

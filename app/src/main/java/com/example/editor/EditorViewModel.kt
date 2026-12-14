@@ -21,10 +21,17 @@ import com.example.domain.model.MaskLayer
 import com.example.domain.model.MaskOverlayMode
 import com.example.domain.model.MaskSubComponent
 import com.example.domain.model.MaskType
+import com.example.domain.model.NormalizedPoint
+import com.example.domain.model.PhotoDamageRepairParams
 import com.example.domain.model.PhotoProject
 import com.example.domain.model.Preset
 import com.example.domain.model.ProjectVersion
 import com.example.domain.model.ResolutionPreset
+import com.example.domain.model.RestorationOperation
+import com.example.domain.model.RestorationQualityMode
+import com.example.domain.model.RestorationStrokePoint
+import com.example.domain.model.RestorationToolType
+import com.example.domain.model.CloneTransformSettings
 import com.example.domain.model.SyncCategory
 import com.example.export.ExportResult
 import com.example.histogram.HistogramAnalyzer
@@ -61,7 +68,8 @@ enum class EditorToolCategory(val labelPt: String) {
     DETAIL("Detalhes"),
     GEOMETRY("Geometria"),
     CROP("Corte"),
-    MASKS("Máscaras")
+    MASKS("Máscaras"),
+    RESTORATION("Recuperação")
 }
 
 data class ExportUiState(
@@ -111,6 +119,29 @@ data class EditorUiState(
     val isRefinementBrushActive: Boolean = false,
     val brushSize: Float = 0.08f,
     val isBrushEraser: Boolean = false,
+    // PH Studio 1.5: Restoration ("Recuperação") state
+    val restorationTool: RestorationToolType = RestorationToolType.OBJECT_REMOVAL,
+    val restorationQuality: RestorationQualityMode = RestorationQualityMode.DETAILED,
+    val restorationBrushSize: Float = 0.055f,
+    val restorationFeather: Float = 0.35f,
+    val restorationStrength: Float = 1.0f,
+    val restorationOpacity: Float = 1.0f,
+    val restorationColorAdaptation: Float = 0.85f,
+    val restorationAutoSource: Boolean = true,
+    val restorationSourceX: Float? = null,
+    val restorationSourceY: Float? = null,
+    val restorationIsPickingSource: Boolean = false,
+    val restorationIsLassoMode: Boolean = false,
+    val restorationIsEraser: Boolean = false,
+    val restorationCloneTransform: CloneTransformSettings = CloneTransformSettings(),
+    val restorationDamageParams: PhotoDamageRepairParams = PhotoDamageRepairParams(),
+    val restorationDraftStrokes: List<RestorationStrokePoint> = emptyList(),
+    val restorationDraftLasso: List<NormalizedPoint> = emptyList(),
+    val restorationDraftAiMaskId: String? = null,
+    val selectedRestorationOpId: String? = null,
+    val isRestorationProcessing: Boolean = false,
+    val restorationProgress: Float = 0f,
+    val restorationStatusLabel: String? = null,
     val hapticFeedbackEnabled: Boolean = true,
     val exportState: ExportUiState = ExportUiState(),
     val toastMessage: String? = null
@@ -143,6 +174,7 @@ class EditorViewModel(
 
     private var renderJob: Job? = null
     private var aiMaskJob: Job? = null
+    private var restorationJob: Job? = null
     private var thumbPersistJob: Job? = null
     private var exportJob: Job? = null
     private var presetThumbJob: Job? = null
@@ -359,7 +391,8 @@ class EditorViewModel(
                 isEyedropperActive = if (tool != EditorToolCategory.COLOR) false else it.isEyedropperActive,
                 isRawEyedropperActive = if (tool != EditorToolCategory.RAW) false else it.isRawEyedropperActive,
                 isAiObjectSelectActive = if (tool != EditorToolCategory.MASKS) false else it.isAiObjectSelectActive,
-                isRefinementBrushActive = if (tool != EditorToolCategory.MASKS) false else it.isRefinementBrushActive
+                isRefinementBrushActive = if (tool != EditorToolCategory.MASKS) false else it.isRefinementBrushActive,
+                restorationIsPickingSource = if (tool != EditorToolCategory.RESTORATION) false else it.restorationIsPickingSource
             )
         }
         // Re-render when entering/leaving Crop (crop shows full uncropped canvas with crop handles)
@@ -1178,6 +1211,351 @@ class EditorViewModel(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // PH Studio 1.5: Professional Object Removal, Healing, Cloning & Restoration
+    // -------------------------------------------------------------------------
+
+    fun selectRestorationTool(tool: RestorationToolType) {
+        _uiState.update {
+            it.copy(
+                restorationTool = tool,
+                restorationIsPickingSource = false,
+                restorationIsLassoMode = if (tool == RestorationToolType.PATCH_REPAIR) true else false,
+                restorationIsEraser = false,
+                restorationDraftStrokes = emptyList(),
+                restorationDraftLasso = emptyList(),
+                restorationDraftAiMaskId = null
+            )
+        }
+    }
+
+    fun setRestorationQuality(mode: RestorationQualityMode) {
+        _uiState.update { it.copy(restorationQuality = mode) }
+    }
+
+    fun setRestorationBrushSize(size: Float) {
+        _uiState.update { it.copy(restorationBrushSize = size.coerceIn(0.01f, 0.25f)) }
+    }
+
+    fun setRestorationFeather(feather: Float) {
+        _uiState.update { it.copy(restorationFeather = feather.coerceIn(0f, 1f)) }
+    }
+
+    fun setRestorationStrength(strength: Float) {
+        _uiState.update { it.copy(restorationStrength = strength.coerceIn(0.1f, 1f)) }
+    }
+
+    fun setRestorationOpacity(opacity: Float) {
+        _uiState.update { it.copy(restorationOpacity = opacity.coerceIn(0.1f, 1f)) }
+    }
+
+    fun setRestorationColorAdaptation(adapt: Float) {
+        _uiState.update { it.copy(restorationColorAdaptation = adapt.coerceIn(0f, 1f)) }
+    }
+
+    fun setRestorationAutoSource(auto: Boolean) {
+        _uiState.update { it.copy(restorationAutoSource = auto) }
+    }
+
+    fun toggleRestorationPickSource() {
+        _uiState.update {
+            it.copy(
+                restorationIsPickingSource = !it.restorationIsPickingSource,
+                restorationAutoSource = if (!it.restorationIsPickingSource) false else it.restorationAutoSource
+            )
+        }
+    }
+
+    fun setRestorationSourcePoint(nx: Float, ny: Float) {
+        _uiState.update {
+            it.copy(
+                restorationSourceX = nx.coerceIn(0f, 1f),
+                restorationSourceY = ny.coerceIn(0f, 1f),
+                restorationAutoSource = false,
+                restorationIsPickingSource = false
+            )
+        }
+        postToast("Ponto de origem definido. Agora pinte sobre a área de destino.")
+    }
+
+    fun setRestorationLassoMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                restorationIsLassoMode = enabled,
+                restorationIsEraser = false,
+                restorationDraftLasso = if (enabled) it.restorationDraftLasso else emptyList()
+            )
+        }
+    }
+
+    fun setRestorationEraser(enabled: Boolean) {
+        _uiState.update { it.copy(restorationIsEraser = enabled, restorationIsLassoMode = false) }
+    }
+
+    fun updateRestorationCloneTransform(transform: CloneTransformSettings) {
+        _uiState.update { it.copy(restorationCloneTransform = transform) }
+    }
+
+    fun updateRestorationDamageParams(params: PhotoDamageRepairParams) {
+        _uiState.update { it.copy(restorationDamageParams = params) }
+    }
+
+    fun useAiMaskForRestoration(assetId: String, label: String) {
+        _uiState.update {
+            val nextId = if (it.restorationDraftAiMaskId == assetId) null else assetId
+            it.copy(
+                restorationDraftAiMaskId = nextId,
+                restorationDraftStrokes = emptyList(),
+                restorationDraftLasso = emptyList()
+            )
+        }
+        if (_uiState.value.restorationDraftAiMaskId != null) {
+            postToast("Máscara \"$label\" selecionada. Toque em Aplicar para reconstruir.")
+        }
+    }
+
+    fun addRestorationStrokePoint(nx: Float, ny: Float) {
+        val state = _uiState.value
+        val pt = RestorationStrokePoint(
+            x = nx.coerceIn(0f, 1f),
+            y = ny.coerceIn(0f, 1f),
+            radius = state.restorationBrushSize,
+            feather = state.restorationFeather,
+            isEraser = state.restorationIsEraser
+        )
+        _uiState.update { it.copy(restorationDraftStrokes = (it.restorationDraftStrokes + pt).takeLast(320)) }
+    }
+
+    fun addRestorationLassoPoint(nx: Float, ny: Float) {
+        val pt = NormalizedPoint(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+        _uiState.update { it.copy(restorationDraftLasso = (it.restorationDraftLasso + pt).takeLast(240)) }
+    }
+
+    fun clearRestorationDraft() {
+        _uiState.update {
+            it.copy(
+                restorationDraftStrokes = emptyList(),
+                restorationDraftLasso = emptyList(),
+                restorationDraftAiMaskId = null
+            )
+        }
+    }
+
+    /**
+     * Single-tap immediate Spot Removal ("Remover manchas"): creates a radial spot selection
+     * at `(nx, ny)` and commits it immediately with automatic nearby texture/color matching.
+     */
+    fun applySpotRemovalAt(nx: Float, ny: Float) {
+        val state = _uiState.value
+        val spot = RestorationStrokePoint(
+            x = nx.coerceIn(0f, 1f),
+            y = ny.coerceIn(0f, 1f),
+            radius = state.restorationBrushSize,
+            feather = state.restorationFeather,
+            isEraser = false
+        )
+        val count = state.adjustments.restoration.operations.size + 1
+        val op = RestorationOperation(
+            id = UUID.randomUUID().toString(),
+            name = "Mancha $count",
+            toolType = RestorationToolType.SPOT_REMOVAL,
+            qualityMode = state.restorationQuality,
+            seed = 15001L + count * 37L,
+            strokes = listOf(spot),
+            autoSource = true,
+            feather = state.restorationFeather,
+            opacity = state.restorationOpacity,
+            strength = state.restorationStrength,
+            colorAdaptation = state.restorationColorAdaptation
+        )
+        executeRestorationOperation(op, replaceExistingId = null)
+    }
+
+    fun applyCurrentRestoration() {
+        val state = _uiState.value
+        val count = state.adjustments.restoration.operations.size + 1
+        val op = RestorationOperation(
+            id = UUID.randomUUID().toString(),
+            name = "${state.restorationTool.shortLabelPt} $count",
+            toolType = state.restorationTool,
+            qualityMode = state.restorationQuality,
+            seed = 15001L + count * 97L,
+            strokes = state.restorationDraftStrokes,
+            lassoPoints = state.restorationDraftLasso,
+            sourceAiMaskAssetId = state.restorationDraftAiMaskId,
+            autoSource = state.restorationAutoSource,
+            sourceX = state.restorationSourceX,
+            sourceY = state.restorationSourceY,
+            cloneTransform = state.restorationCloneTransform,
+            feather = state.restorationFeather,
+            opacity = state.restorationOpacity,
+            strength = state.restorationStrength,
+            colorAdaptation = state.restorationColorAdaptation,
+            damageRepairParams = state.restorationDamageParams
+        )
+        if (!op.hasValidSelection()) {
+            postToast("Selecione uma área na fotografia antes de aplicar.")
+            return
+        }
+        executeRestorationOperation(op, replaceExistingId = null)
+    }
+
+    fun retryRestorationVariant(opId: String) {
+        val target = _uiState.value.adjustments.restoration.operations.find { it.id == opId } ?: return
+        val nextVariant = target.copy(seed = target.seed + 131L)
+        executeRestorationOperation(nextVariant, replaceExistingId = opId)
+    }
+
+    private fun executeRestorationOperation(
+        operation: RestorationOperation,
+        replaceExistingId: String?
+    ) {
+        val state = _uiState.value
+        val rawFloat = if (state.isRawProject) cachedDevelopedHqFloat else null
+        val srcBmp = highResSourceBitmap ?: state.originalBitmap
+        if (rawFloat == null && srcBmp == null) return
+
+        restorationJob?.cancel()
+        restorationJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRestorationProcessing = true,
+                    restorationProgress = 0.04f,
+                    restorationStatusLabel = "${operation.toolType.labelPt} (${operation.qualityMode.labelPt})…"
+                )
+            }
+            try {
+                val priorOps = if (replaceExistingId != null) {
+                    state.adjustments.restoration.operations.takeWhile { it.id != replaceExistingId }
+                } else {
+                    state.adjustments.restoration.operations
+                }
+
+                val res = if (rawFloat != null) {
+                    container.restorationEngine.executeAndCommitFloat(
+                        source = rawFloat,
+                        operation = operation,
+                        priorCommittedOperations = priorOps
+                    ) { p ->
+                        _uiState.update { it.copy(restorationProgress = p) }
+                    }
+                } else {
+                    container.restorationEngine.executeAndCommitBitmap(
+                        sourceBitmap = srcBmp!!,
+                        operation = operation,
+                        priorCommittedOperations = priorOps
+                    ) { p ->
+                        _uiState.update { it.copy(restorationProgress = p) }
+                    }
+                }
+
+                res.onSuccess { committed ->
+                    _uiState.update {
+                        it.copy(
+                            isRestorationProcessing = false,
+                            restorationProgress = 1f,
+                            restorationStatusLabel = null,
+                            restorationDraftStrokes = emptyList(),
+                            restorationDraftLasso = emptyList(),
+                            restorationDraftAiMaskId = null,
+                            selectedRestorationOpId = committed.updatedOperation.id
+                        )
+                    }
+                    commitAdjustment(committed.updatedOperation.name) { adj ->
+                        val updatedList = if (replaceExistingId != null) {
+                            adj.restoration.operations.map { existing ->
+                                if (existing.id == replaceExistingId) committed.updatedOperation else existing
+                            }
+                        } else {
+                            adj.restoration.operations + committed.updatedOperation
+                        }
+                        adj.copy(restoration = adj.restoration.copy(operations = updatedList))
+                    }
+                    postToast("${committed.updatedOperation.name} aplicada (${committed.elapsedMs} ms).")
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRestorationProcessing = false,
+                            restorationProgress = 0f,
+                            restorationStatusLabel = null
+                        )
+                    }
+                    postToast(err.localizedMessage ?: "Falha ao executar restauração.")
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isRestorationProcessing = false,
+                        restorationProgress = 0f,
+                        restorationStatusLabel = null
+                    )
+                }
+                postToast("Operação de recuperação cancelada.")
+            }
+        }
+    }
+
+    fun cancelRestoration() {
+        restorationJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isRestorationProcessing = false,
+                restorationProgress = 0f,
+                restorationStatusLabel = null
+            )
+        }
+    }
+
+    fun selectRestorationOperation(opId: String) {
+        _uiState.update { it.copy(selectedRestorationOpId = opId) }
+    }
+
+    fun toggleRestorationOperationEnabled(opId: String) {
+        commitAdjustment("Alternar camada de recuperação") { adj ->
+            adj.copy(
+                restoration = adj.restoration.copy(
+                    operations = adj.restoration.operations.map { op ->
+                        if (op.id == opId) op.copy(enabled = !op.enabled) else op
+                    }
+                )
+            )
+        }
+    }
+
+    fun updateRestorationOperationOpacity(opId: String, opacity: Float, commit: Boolean) {
+        val clamped = opacity.coerceIn(0f, 1f)
+        val transform: (AdjustmentSettings) -> AdjustmentSettings = { adj ->
+            adj.copy(
+                restoration = adj.restoration.copy(
+                    operations = adj.restoration.operations.map { op ->
+                        if (op.id == opId) op.copy(opacity = clamped) else op
+                    }
+                )
+            )
+        }
+        if (commit) commitAdjustment("Opacidade da recuperação", transform) else updateAdjustmentsInteractive(transform)
+    }
+
+    fun moveRestorationOperation(opId: String, delta: Int) {
+        val list = _uiState.value.adjustments.restoration.operations.toMutableList()
+        val idx = list.indexOfFirst { it.id == opId }
+        val newIdx = idx + delta
+        if (idx < 0 || newIdx !in list.indices) return
+        val item = list.removeAt(idx)
+        list.add(newIdx, item)
+        commitAdjustment("Reordenar recuperação") { adj ->
+            adj.copy(restoration = adj.restoration.copy(operations = list))
+        }
+    }
+
+    fun deleteRestorationOperation(opId: String) {
+        val remaining = _uiState.value.adjustments.restoration.operations.filterNot { it.id == opId }
+        _uiState.update { it.copy(selectedRestorationOpId = remaining.lastOrNull()?.id) }
+        commitAdjustment("Remover camada de recuperação") { adj ->
+            adj.copy(restoration = adj.restoration.copy(operations = remaining))
+        }
+    }
+
     fun toggleSplitCompare() {
         _uiState.update { it.copy(isSplitCompare = !it.isSplitCompare) }
         triggerRender(_uiState.value.adjustments, interactive = false)
@@ -1428,7 +1806,8 @@ class EditorViewModel(
         renderJob?.cancel()
         renderJob = viewModelScope.launch {
             val state = _uiState.value
-            val applyCrop = state.selectedTool != EditorToolCategory.CROP
+            val applyCrop = state.selectedTool != EditorToolCategory.CROP &&
+                state.selectedTool != EditorToolCategory.RESTORATION
             val overlayMaskId = if (state.selectedTool == EditorToolCategory.MASKS && state.showMaskOverlay) {
                 state.selectedMaskId
             } else null
@@ -1589,6 +1968,7 @@ class EditorViewModel(
         super.onCleared()
         renderJob?.cancel()
         aiMaskJob?.cancel()
+        restorationJob?.cancel()
         exportJob?.cancel()
         presetThumbJob?.cancel()
         lutThumbJob?.cancel()
