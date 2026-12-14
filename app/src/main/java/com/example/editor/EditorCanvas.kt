@@ -57,6 +57,7 @@ fun EditorCanvas(
     uiState: EditorUiState,
     onSetHoldingOriginal: (Boolean) -> Unit,
     onSampleEyedropper: (Float, Float) -> Unit,
+    onSampleRawEyedropper: (Float, Float) -> Unit,
     onUpdateCropInteractive: (CropSettings) -> Unit,
     onCommitCrop: () -> Unit,
     onBrushStroke: (Float, Float) -> Unit,
@@ -131,6 +132,14 @@ fun EditorCanvas(
 
         // Interactive gesture layer
         val gestureModifier = when {
+            uiState.isRawEyedropperActive -> Modifier.pointerInput(imageRect) {
+                detectTapGestures { offset ->
+                    val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
+                    val ny = ((offset.y - imageRect.top) / imageRect.height).coerceIn(0f, 1f)
+                    onSampleRawEyedropper(nx, ny)
+                }
+            }
+
             uiState.isEyedropperActive -> Modifier.pointerInput(imageRect) {
                 detectTapGestures { offset ->
                     val nx = ((offset.x - imageRect.left) / imageRect.width).coerceIn(0f, 1f)
@@ -261,7 +270,25 @@ fun EditorCanvas(
             }
         }
 
-        if (uiState.isEyedropperActive) {
+        if (uiState.isShowingTemporaryEmbeddedPreview) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xD91E293B))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("editor_embedded_preview_badge")
+            ) {
+                Text(
+                    text = "PRÉVIA EMBUTIDA — DECODIFICANDO RAW…",
+                    style = NumericReadoutStyle,
+                    color = Color(0xFFFBBF24)
+                )
+            }
+        }
+
+        if (uiState.isEyedropperActive || uiState.isRawEyedropperActive) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -271,7 +298,11 @@ fun EditorCanvas(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = "Toque em uma área neutra (branco/cinza) da foto",
+                    text = if (uiState.isRawEyedropperActive) {
+                        "Toque em uma área neutra para balanço de branco RAW"
+                    } else {
+                        "Toque em uma área neutra (branco/cinza) da foto"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White
                 )
@@ -329,6 +360,23 @@ fun EditorCanvas(
                     .padding(12.dp)
                     .size(18.dp)
             )
+        } else if (uiState.isRawProject && !uiState.isFullScreen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("editor_raw_pipeline_badge")
+            ) {
+                val label = uiState.rawMetadata?.let { "${it.format.badgeText} ${it.bitDepth}-bit • Float 32" } ?: "RAW • Float 32"
+                Text(
+                    text = label,
+                    style = NumericReadoutStyle,
+                    color = Color(0xFF38BDF8)
+                )
+            }
         } else if (activeGpuEffect != null && !uiState.isFullScreen) {
             Box(
                 modifier = Modifier

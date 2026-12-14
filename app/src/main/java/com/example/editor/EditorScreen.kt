@@ -1,7 +1,10 @@
 package com.example.editor
 
 import android.content.Intent
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Crop
@@ -46,6 +50,7 @@ import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Tonality
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -58,6 +63,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -90,6 +97,7 @@ import com.example.domain.model.GeometrySettings
 import com.example.domain.model.HSLSettings
 import com.example.domain.model.LightAdjustments
 import com.example.domain.model.ToneCurveSettings
+import com.example.raw.RawDevelopmentSettings
 
 @Composable
 fun EditorScreen(
@@ -107,11 +115,25 @@ fun EditorScreen(
         initialValue = ApplicationPreferences()
     )
 
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showCreatePresetDialog by remember { mutableStateOf(false) }
+
+    val relinkLutLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val displayName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "LUT_revinculado.cube"
+            editorViewModel.relinkMissingLut(uri, displayName)
+        }
+    }
 
     LaunchedEffect(uiState.toastMessage) {
         val msg = uiState.toastMessage
@@ -301,6 +323,7 @@ fun EditorScreen(
                         uiState = uiState,
                         onSetHoldingOriginal = { editorViewModel.setHoldingOriginal(it) },
                         onSampleEyedropper = { x, y -> editorViewModel.sampleWhiteBalanceAt(x, y) },
+                        onSampleRawEyedropper = { x, y -> editorViewModel.sampleRawWhiteBalanceAt(x, y) },
                         onUpdateCropInteractive = { nextCrop ->
                             editorViewModel.updateAdjustmentsInteractive { it.copy(crop = nextCrop) }
                         },
@@ -322,6 +345,59 @@ fun EditorScreen(
                             .background(Color.Black.copy(alpha = 0.65f))
                     ) {
                         Icon(Icons.Default.FullscreenExit, contentDescription = "Sair da tela cheia", tint = Color.White)
+                    }
+                }
+            }
+
+            // Explicit Missing-LUT warning banner with relink & remove controls
+            if (!uiState.isFullScreen && uiState.errorMessage == null && uiState.missingLutId != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("editor_missing_lut_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.lut_missing_banner),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { relinkLutLauncher.launch(arrayOf("*/*")) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("editor_relink_lut_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lut_relink_action),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        TextButton(
+                            onClick = { editorViewModel.clearLut() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("editor_remove_missing_lut_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lut_remove_action),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
                     }
                 }
             }
@@ -348,6 +424,25 @@ fun EditorScreen(
                                 onAutoTone = { editorViewModel.applyAutoTone() },
                                 onAutoWb = { editorViewModel.applyAutoWhiteBalance() }
                             )
+                            EditorToolCategory.RAW -> RawToolPanel(
+                                raw = uiState.adjustments.rawDevelopment,
+                                metadata = uiState.rawMetadata,
+                                isRawEyedropperActive = uiState.isRawEyedropperActive,
+                                hapticsEnabled = uiState.hapticFeedbackEnabled,
+                                onInteractive = { nextRaw ->
+                                    editorViewModel.updateAdjustmentsInteractive { it.copy(rawDevelopment = nextRaw) }
+                                },
+                                onCommit = { label -> editorViewModel.commitAdjustment(label) },
+                                onCommitChange = { label, nextRaw ->
+                                    editorViewModel.commitAdjustment(label) { it.copy(rawDevelopment = nextRaw) }
+                                },
+                                onToggleRawEyedropper = { editorViewModel.toggleRawEyedropper() },
+                                onResetRaw = {
+                                    editorViewModel.commitAdjustment("Redefinir RAW") {
+                                        it.copy(rawDevelopment = RawDevelopmentSettings())
+                                    }
+                                }
+                            )
                             EditorToolCategory.PRESETS -> PresetsToolPanel(
                                 uiState = uiState,
                                 onApplyPreset = { editorViewModel.applyPreset(it) },
@@ -364,6 +459,8 @@ fun EditorScreen(
                                 onIntensityCommit = { editorViewModel.commitAdjustment("Intensidade do LUT") },
                                 onChangeInterpolation = { editorViewModel.setLutInterpolation(it) },
                                 onChangeInputProfile = { editorViewModel.setLutInputColorProfile(it) },
+                                onChangeOutputProfile = { editorViewModel.setLutOutputColorProfile(it) },
+                                onRelinkMissingLut = { relinkLutLauncher.launch(arrayOf("*/*")) },
                                 onRequestThumbnails = { editorViewModel.requestLutThumbnails(it) }
                             )
                             EditorToolCategory.LIGHT -> LightToolPanel(
@@ -486,6 +583,9 @@ fun EditorScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     // Horizontally scrollable bottom category bar
+                    val visibleTools = remember(uiState.isRawProject) {
+                        EditorToolCategory.entries.filter { it != EditorToolCategory.RAW || uiState.isRawProject }
+                    }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -494,7 +594,7 @@ fun EditorScreen(
                             .background(MaterialTheme.colorScheme.surface)
                             .testTag("editor_tool_bar")
                     ) {
-                        items(EditorToolCategory.entries) { tool ->
+                        items(visibleTools) { tool ->
                             val selected = uiState.selectedTool == tool
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -584,6 +684,7 @@ fun EditorScreen(
 
 private fun toolIcon(tool: EditorToolCategory): ImageVector = when (tool) {
     EditorToolCategory.AUTO -> Icons.Default.AutoAwesome
+    EditorToolCategory.RAW -> Icons.Default.Camera
     EditorToolCategory.PRESETS -> Icons.Default.FilterVintage
     EditorToolCategory.LUTS -> Icons.Default.Tonality
     EditorToolCategory.LIGHT -> Icons.Default.WbSunny

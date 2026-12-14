@@ -12,6 +12,9 @@ interface PhotoProjectDao {
     @Query("SELECT * FROM photo_projects ORDER BY modifiedAt DESC")
     fun observeAllProjects(): Flow<List<PhotoProjectEntity>>
 
+    @Query("SELECT * FROM photo_projects ORDER BY modifiedAt DESC")
+    suspend fun getAllProjectsOnce(): List<PhotoProjectEntity>
+
     @Query("SELECT * FROM photo_projects WHERE id = :id LIMIT 1")
     suspend fun getProjectById(id: String): PhotoProjectEntity?
 

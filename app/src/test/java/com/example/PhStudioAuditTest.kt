@@ -436,11 +436,39 @@ class PhStudioAuditTest {
                 assertEquals("Format $fmt height mismatch", 120, res.height)
                 assertTrue("Output file missing for $fmt", outFile.exists() && outFile.length() > 0L)
 
-                val decoded = BitmapFactory.decodeFile(outFile.absolutePath)
-                assertNotNull("Decoded bitmap null for $fmt", decoded)
-                assertEquals(200, decoded.width)
-                assertEquals(120, decoded.height)
-                decoded.recycle()
+                if (fmt == ExportFormat.TIFF_16BIT) {
+                    val tiffBytes = outFile.readBytes()
+                    assertTrue("TIFF header too short", tiffBytes.size > 64)
+                    assertEquals('I'.code, tiffBytes[0].toInt() and 0xFF)
+                    assertEquals('I'.code, tiffBytes[1].toInt() and 0xFF)
+                    val bb = java.nio.ByteBuffer.wrap(tiffBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    assertEquals(42, bb.getShort(2).toInt() and 0xFFFF)
+                    val ifdOff = bb.getInt(4)
+                    val entryCount = bb.getShort(ifdOff).toInt() and 0xFFFF
+                    var tiffW = -1
+                    var tiffH = -1
+                    var bpsOff = -1
+                    for (i in 0 until entryCount) {
+                        val e = ifdOff + 2 + i * 12
+                        val tag = bb.getShort(e).toInt() and 0xFFFF
+                        val valueOrOff = bb.getInt(e + 8)
+                        when (tag) {
+                            256 -> tiffW = valueOrOff
+                            257 -> tiffH = valueOrOff
+                            258 -> bpsOff = valueOrOff
+                        }
+                    }
+                    assertEquals(200, tiffW)
+                    assertEquals(120, tiffH)
+                    assertTrue(bpsOff > 0)
+                    assertEquals(16, bb.getShort(bpsOff).toInt() and 0xFFFF)
+                } else {
+                    val decoded = BitmapFactory.decodeFile(outFile.absolutePath)
+                    assertNotNull("Decoded bitmap null for $fmt", decoded)
+                    assertEquals(200, decoded.width)
+                    assertEquals(120, decoded.height)
+                    decoded.recycle()
+                }
             }
 
             // Test cropped original-resolution export (50% x 50% crop -> exact 100x60)

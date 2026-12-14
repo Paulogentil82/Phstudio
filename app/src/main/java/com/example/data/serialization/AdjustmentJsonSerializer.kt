@@ -18,6 +18,7 @@ class AdjustmentJsonSerializer {
     private val historyAdapter = moshi.adapter(EditHistory::class.java)
     private val presetAdapter = moshi.adapter(Preset::class.java)
     private val envelopeAdapter = moshi.adapter(PresetExportEnvelope::class.java).indent("  ")
+    private val rawMetadataAdapter = moshi.adapter(com.example.raw.RawImageMetadata::class.java)
 
     fun serializeAdjustments(settings: AdjustmentSettings): String =
         adjustmentAdapter.toJson(settings)
@@ -61,6 +62,14 @@ class AdjustmentJsonSerializer {
                 currentIndex = 0
             )
         }
+    }
+
+    fun serializeRawMetadata(metadata: com.example.raw.RawImageMetadata): String =
+        rawMetadataAdapter.toJson(metadata)
+
+    fun deserializeRawMetadata(json: String?): com.example.raw.RawImageMetadata? {
+        if (json.isNullOrBlank()) return null
+        return runCatching { rawMetadataAdapter.fromJson(json) }.getOrNull()
     }
 
     fun serializePreset(preset: Preset): String =

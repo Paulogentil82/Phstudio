@@ -21,6 +21,10 @@ import com.example.domain.model.ProjectVersion
 import com.example.domain.model.SyncCategory
 import com.example.imageprocessing.ImageDecoderUtil
 import com.example.imageprocessing.ImageProcessingEngine
+import com.example.raw.RawDevelopmentSettings
+import com.example.raw.RawImageDecoder
+import com.example.raw.RawProcessingEngine
+import com.example.raw.UnsupportedRawFormatException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -92,33 +96,104 @@ class ProjectRepository(
         for (uri in uris) {
             val id = UUID.randomUUID().toString()
             val durableUri = ImageDecoderUtil.ensureDurableOriginalUri(context, uri, id)
-            val meta = ImageDecoderUtil.queryMetadata(context, durableUri)
+            val basicMeta = ImageDecoderUtil.queryMetadata(context, durableUri)
+
+            // Inspect whether this file is a RAW/DNG capture
+            val maybeRaw = RawImageDecoder.isRawFilenameOrMime(basicMeta.displayName, basicMeta.mimeType) ||
+                durableUri.toString().endsWith(".dng", ignoreCase = true)
+
+            if (maybeRaw) {
+                val compat = RawImageDecoder.inspectUri(context, durableUri, basicMeta.displayName)
+                if (compat.isRawFile) {
+                    if (!compat.isDecodable || compat.metadata == null) {
+                        throw UnsupportedRawFormatException(
+                            format = compat.format,
+                            compression = compat.compression,
+                            message = compat.unsupportedReasonPt ?: compat.summaryPt
+                        )
+                    }
+                    val rawMeta = compat.metadata
+                    val initialAdj = AdjustmentSettings(
+                        rawDevelopment = RawDevelopmentSettings.fromMetadataDefaults(rawMeta)
+                    )
+                    val initialHistory = EditHistory(
+                        entries = listOf(EditHistoryEntry(label = "Revelação RAW inicial", timestamp = now, adjustments = initialAdj)),
+                        currentIndex = 0
+                    )
+                    val thumbPath = generateThumbnailFile(
+                        projectId = id,
+                        originalUri = durableUri,
+                        adjustments = initialAdj,
+                        isRaw = true,
+                        allowFastEmbeddedLibraryThumb = true
+                    )
+                    val entity = PhotoProjectEntity(
+                        id = id,
+                        originalUri = durableUri.toString(),
+                        displayName = basicMeta.displayName,
+                        mimeType = basicMeta.mimeType.ifBlank { "image/x-adobe-dng" },
+                        width = rawMeta.effectiveWidth,
+                        height = rawMeta.effectiveHeight,
+                        fileSizeBytes = basicMeta.fileSizeBytes,
+                        adjustmentsJson = serializer.serializeAdjustments(initialAdj),
+                        isFavorite = false,
+                        createdAt = now,
+                        modifiedAt = now,
+                        thumbnailPath = thumbPath,
+                        historyJson = serializer.serializeHistory(initialHistory),
+                        historyIndex = 0,
+                        isRaw = true,
+                        rawMetadataJson = serializer.serializeRawMetadata(rawMeta),
+                        fileFormatLabel = rawMeta.format.badgeText
+                    )
+                    projectDao.upsertProject(entity)
+                    created.add(entity.toDomain())
+                    continue
+                }
+            }
+
+            val formatLabel = inferStandardFormatLabel(basicMeta.displayName, basicMeta.mimeType)
             val initialAdj = AdjustmentSettings()
             val initialHistory = EditHistory(
                 entries = listOf(EditHistoryEntry(label = "Estado inicial", timestamp = now, adjustments = initialAdj)),
                 currentIndex = 0
             )
-            val thumbPath = generateThumbnailFile(id, durableUri, initialAdj)
+            val thumbPath = generateThumbnailFile(id, durableUri, initialAdj, isRaw = false)
             val entity = PhotoProjectEntity(
                 id = id,
                 originalUri = durableUri.toString(),
-                displayName = meta.displayName,
-                mimeType = meta.mimeType,
-                width = meta.width,
-                height = meta.height,
-                fileSizeBytes = meta.fileSizeBytes,
+                displayName = basicMeta.displayName,
+                mimeType = basicMeta.mimeType,
+                width = basicMeta.width,
+                height = basicMeta.height,
+                fileSizeBytes = basicMeta.fileSizeBytes,
                 adjustmentsJson = serializer.serializeAdjustments(initialAdj),
                 isFavorite = false,
                 createdAt = now,
                 modifiedAt = now,
                 thumbnailPath = thumbPath,
                 historyJson = serializer.serializeHistory(initialHistory),
-                historyIndex = 0
+                historyIndex = 0,
+                isRaw = false,
+                rawMetadataJson = null,
+                fileFormatLabel = formatLabel
             )
             projectDao.upsertProject(entity)
             created.add(entity.toDomain())
         }
         created
+    }
+
+    private fun inferStandardFormatLabel(displayName: String, mimeType: String): String {
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val mime = mimeType.lowercase()
+        return when {
+            ext in setOf("heic", "heif") || mime.contains("heic") || mime.contains("heif") -> "HEIC"
+            ext == "png" || mime.contains("png") -> "PNG"
+            ext == "webp" || mime.contains("webp") -> "WebP"
+            ext in setOf("tif", "tiff") || mime.contains("tiff") -> "TIFF"
+            else -> "JPEG"
+        }
     }
 
     /**
@@ -148,8 +223,13 @@ class ProjectRepository(
         adjustments: AdjustmentSettings
     ) = withContext(Dispatchers.IO) {
         val entity = projectDao.getProjectById(projectId) ?: return@withContext
-        val thumbPath = generateThumbnailFile(projectId, Uri.parse(entity.originalUri), adjustments)
-            ?: return@withContext
+        val thumbPath = generateThumbnailFile(
+            projectId = projectId,
+            originalUri = Uri.parse(entity.originalUri),
+            adjustments = adjustments,
+            isRaw = entity.isRaw,
+            allowFastEmbeddedLibraryThumb = false
+        ) ?: return@withContext
         projectDao.updateThumbnailPath(projectId, thumbPath)
     }
 
@@ -160,7 +240,13 @@ class ProjectRepository(
     ) = withContext(Dispatchers.IO) {
         val entity = projectDao.getProjectById(projectId) ?: return@withContext
         val thumbPath = if (regenerateThumbnail) {
-            generateThumbnailFile(projectId, Uri.parse(entity.originalUri), adjustments) ?: entity.thumbnailPath
+            generateThumbnailFile(
+                projectId = projectId,
+                originalUri = Uri.parse(entity.originalUri),
+                adjustments = adjustments,
+                isRaw = entity.isRaw,
+                allowFastEmbeddedLibraryThumb = false
+            ) ?: entity.thumbnailPath
         } else {
             entity.thumbnailPath
         }
@@ -181,7 +267,13 @@ class ProjectRepository(
         val newId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val adjustments = serializer.deserializeAdjustments(src.adjustmentsJson)
-        val thumb = generateThumbnailFile(newId, Uri.parse(src.originalUri), adjustments)
+        val thumb = generateThumbnailFile(
+            projectId = newId,
+            originalUri = Uri.parse(src.originalUri),
+            adjustments = adjustments,
+            isRaw = src.isRaw,
+            allowFastEmbeddedLibraryThumb = false
+        )
         val copyEntity = src.copy(
             id = newId,
             displayName = "${src.displayName.substringBeforeLast('.')} (Cópia)",
@@ -217,7 +309,13 @@ class ProjectRepository(
             if (entity != null) {
                 val current = serializer.deserializeAdjustments(entity.adjustmentsJson)
                 val merged = current.applySelectedCategories(sourceAdjustments, categories)
-                val thumb = generateThumbnailFile(id, Uri.parse(entity.originalUri), merged) ?: entity.thumbnailPath
+                val thumb = generateThumbnailFile(
+                    projectId = id,
+                    originalUri = Uri.parse(entity.originalUri),
+                    adjustments = merged,
+                    isRaw = entity.isRaw,
+                    allowFastEmbeddedLibraryThumb = false
+                ) ?: entity.thumbnailPath
                 projectDao.updateAdjustments(
                     id = id,
                     json = serializer.serializeAdjustments(merged),
@@ -289,16 +387,43 @@ class ProjectRepository(
     private suspend fun generateThumbnailFile(
         projectId: String,
         originalUri: Uri,
-        adjustments: AdjustmentSettings
+        adjustments: AdjustmentSettings,
+        isRaw: Boolean = false,
+        allowFastEmbeddedLibraryThumb: Boolean = false
     ): String? = runCatching {
-        val decoded = ImageDecoderUtil.decodeBitmap(context, originalUri, maxLongEdge = 480)
-            ?: return@runCatching null
-        val processed = if (adjustments.isNeutral()) {
-            decoded
+        val processed: Bitmap = if (isRaw) {
+            // Fast library thumbnail ONLY on neutral initial import when embedded preview exists.
+            // Whenever edits exist, develop genuine RAW sensor data at 480 px so the library reflects real RAW edits.
+            val fastThumb = if (allowFastEmbeddedLibraryThumb && adjustments.isNeutral()) {
+                RawImageDecoder.extractEmbeddedThumbnailBitmapOnly(context, originalUri, maxLongEdge = 480)
+            } else null
+
+            if (fastThumb != null) {
+                fastThumb
+            } else {
+                val frame = RawImageDecoder.decodeFromUri(context, originalUri)
+                val developed = RawProcessingEngine.develop(
+                    frame = frame,
+                    settings = adjustments.rawDevelopment,
+                    maxLongEdge = 480
+                )
+                val finalFloat = engine.processFloatBuffer(
+                    source = developed,
+                    settings = adjustments,
+                    applyCropAndGeometry = true
+                )
+                finalFloat.toDisplayBitmap8Bit()
+            }
         } else {
-            val out = engine.processBitmap(decoded, adjustments, applyCropAndGeometry = true)
-            decoded.recycle()
-            out
+            val decoded = ImageDecoderUtil.decodeBitmap(context, originalUri, maxLongEdge = 480)
+                ?: return@runCatching null
+            if (adjustments.isNeutral()) {
+                decoded
+            } else {
+                val out = engine.processBitmap(decoded, adjustments, applyCropAndGeometry = true)
+                decoded.recycle()
+                out
+            }
         }
         val file = File(thumbnailDir(), "${projectId}_${System.currentTimeMillis()}.jpg")
         // Clean previous thumbs for this project so Coil reloads freshly
@@ -314,6 +439,7 @@ class ProjectRepository(
     private fun PhotoProjectEntity.toDomain(): PhotoProject {
         val adj = serializer.deserializeAdjustments(adjustmentsJson)
         val restoredHistory = serializer.deserializeHistory(historyJson, historyIndex, adj)
+        val rawMeta = serializer.deserializeRawMetadata(rawMetadataJson)
         return PhotoProject(
             id = id,
             original = OriginalImageReference(
@@ -322,7 +448,10 @@ class ProjectRepository(
                 mimeType = mimeType,
                 width = width,
                 height = height,
-                fileSizeBytes = fileSizeBytes
+                fileSizeBytes = fileSizeBytes,
+                isRaw = isRaw,
+                rawMetadata = rawMeta,
+                fileFormatLabel = fileFormatLabel
             ),
             adjustments = adj,
             isFavorite = isFavorite,

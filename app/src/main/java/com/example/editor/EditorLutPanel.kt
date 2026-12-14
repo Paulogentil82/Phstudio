@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +62,8 @@ fun LutToolPanel(
     onIntensityCommit: () -> Unit,
     onChangeInterpolation: (LutInterpolationMode) -> Unit,
     onChangeInputProfile: (ColorProfile) -> Unit,
+    onChangeOutputProfile: (ColorProfile?) -> Unit,
+    onRelinkMissingLut: () -> Unit,
     onRequestThumbnails: (List<LutDescriptor>) -> Unit
 ) {
     var selectedCategory by remember { mutableStateOf<LutCategory?>(null) }
@@ -252,6 +255,7 @@ fun LutToolPanel(
                 )
 
                 // Interpolation & Input Color Profile selectors
+                Text("Interpolação e perfil de entrada", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -267,27 +271,46 @@ fun LutToolPanel(
                         FilterChip(
                             selected = activeLutSettings.inputColorProfile == profile,
                             onClick = { onChangeInputProfile(profile) },
-                            label = { Text(profile.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                            label = { Text("In: ${profile.shortLabel}", style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }
 
-                // Explicit warning if Log/unsupported color profile or parser warnings
-                val warningText = when {
-                    !activeLutSettings.inputColorProfile.isSupportedForProcessing ->
-                        "Aviso: ${activeLutSettings.inputColorProfile.transferSummaryPt}"
-                    activeDescriptor?.warnings?.isNotEmpty() == true ->
-                        activeDescriptor.warnings.first()
-                    else -> null
+                // Independent Output Color Profile selector (PH Studio 1.3)
+                Text(
+                    text = "${stringResource(R.string.lut_output_profile)} (independente)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        FilterChip(
+                            selected = activeLutSettings.outputColorProfile == null,
+                            onClick = { onChangeOutputProfile(null) },
+                            label = { Text("Auto (Entrada)", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                    items(ColorProfile.selectableLutProfiles) { profile ->
+                        FilterChip(
+                            selected = activeLutSettings.outputColorProfile == profile,
+                            onClick = { onChangeOutputProfile(profile) },
+                            label = { Text("Out: ${profile.shortLabel}", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
                 }
-                if (warningText != null) {
+
+                // Explicit Missing-LUT warning or unsupported color profile / parser warning
+                if (uiState.missingLutId != null) {
                     Surface(
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                        color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(8.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -298,10 +321,56 @@ fun LutToolPanel(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = warningText,
+                                text = "LUT ausente (${uiState.missingLutId}).",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
                             )
+                            TextButton(
+                                onClick = onRelinkMissingLut,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.lut_relink_action),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val warningText = when {
+                        !activeLutSettings.inputColorProfile.isSupportedForProcessing ->
+                            "Aviso (Entrada): ${activeLutSettings.inputColorProfile.transferSummaryPt}"
+                        !activeLutSettings.effectiveOutputColorProfile.isSupportedForProcessing ->
+                            "Aviso (Saída): ${activeLutSettings.effectiveOutputColorProfile.transferSummaryPt}"
+                        activeDescriptor?.warnings?.isNotEmpty() == true ->
+                            activeDescriptor.warnings.first()
+                        else -> null
+                    }
+                    if (warningText != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = warningText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
                         }
                     }
                 }

@@ -728,9 +728,13 @@ class PhStudio12Test {
         helper.writableDatabase.close()
         helper.close()
 
-        // Open with Room v3 + MIGRATION_2_3 to validate full Room schema verification!
+        // Open with Room v4 + MIGRATION_1_2 -> MIGRATION_2_3 -> MIGRATION_3_4 to validate full Room schema verification!
         val migratedDb = Room.databaseBuilder(context, PhStudioDatabase::class.java, dbName)
-            .addMigrations(PhStudioDatabase.MIGRATION_1_2, PhStudioDatabase.MIGRATION_2_3)
+            .addMigrations(
+                PhStudioDatabase.MIGRATION_1_2,
+                PhStudioDatabase.MIGRATION_2_3,
+                PhStudioDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
 

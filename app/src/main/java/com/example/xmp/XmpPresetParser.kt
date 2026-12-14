@@ -281,6 +281,8 @@ object XmpPresetParser {
         var grading = ColorGradingSettings()
         var effects = EffectsSettings()
         var detail = DetailSettings()
+        var xmpRawKelvin: Int? = null
+        var xmpRawTint: Float? = null
         val includedCategories = mutableSetOf<SyncCategory>()
 
         // Temporary accumulators for split toning / color grading
@@ -399,7 +401,9 @@ object XmpPresetParser {
                     val v = parseF(raw)
                     if (v != null) {
                         if (v > 1000f) {
-                            // Absolute Kelvin value from RAW preset -> approximate relative to 5500K daylight
+                            // Absolute Kelvin value from RAW preset:
+                            // Stored verbatim for direct RAW development routing AND mapped to relative sRGB for JPEG/PNG/HEIC
+                            xmpRawKelvin = v.toInt().coerceIn(2000, 12000)
                             val mapped = (((v - 5500f) / 3500f) * 100f).coerceIn(-100f, 100f)
                             color = color.copy(temperature = mapped)
                             includedCategories += SyncCategory.COLOR
@@ -407,7 +411,7 @@ object XmpPresetParser {
                                 key,
                                 "Temperatura (Kelvin RAW)",
                                 "${v.toInt()} K",
-                                "Convertida para escala relativa sRGB (referência 5500K -> ${mapped.toInt()})"
+                                "Aplicada diretamente em Kelvin na revelação RAW; aproximada em escala relativa para JPEG/PNG/HEIC (${mapped.toInt()})"
                             )
                         } else {
                             color = color.copy(temperature = v.coerceIn(-100f, 100f))
@@ -419,11 +423,12 @@ object XmpPresetParser {
                 "IncrementalTint", "Tint" -> {
                     val v = parseF(raw)
                     if (v != null) {
+                        xmpRawTint = v.coerceIn(-150f, 150f)
                         val mapped = (v / 1.5f).coerceIn(-100f, 100f)
                         color = color.copy(tint = mapped)
                         includedCategories += SyncCategory.COLOR
                         if (abs(v) > 100f) {
-                            recordApprox(key, "Matiz (Tint)", raw, "Reescalado de -150..+150 para -100..+100")
+                            recordApprox(key, "Matiz (Tint)", raw, "Aplicada diretamente no RAW (-150..+150) e reescalada para -100..+100 em 8-bit")
                         } else {
                             recordImported(key, "Matiz (Tint)", raw, "Mapeado para -100..+100")
                         }
@@ -716,7 +721,9 @@ object XmpPresetParser {
             hsl = hsl,
             colorGrading = grading,
             effects = effects,
-            detail = detail
+            detail = detail,
+            xmpRawKelvin = xmpRawKelvin,
+            xmpRawTint = xmpRawTint
         )
 
         val sha256 = sha256Hex(rawText.toByteArray(Charsets.UTF_8))

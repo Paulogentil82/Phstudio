@@ -233,6 +233,26 @@
     <string name="xmp_import_confirm">Confirmar importação</string>
     <string name="lut_info_title">Detalhes do LUT</string>
 
+    <!-- PH Studio 1.3: RAW / DNG Development & LUT Relinking -->
+    <string name="tool_raw">RAW</string>
+    <string name="library_import_raw">Importar RAW/DNG</string>
+    <string name="raw_exposure_ev">Exposição RAW (EV)</string>
+    <string name="raw_white_balance">Balanço de Branco RAW</string>
+    <string name="raw_eyedropper">Conta-gotas RAW</string>
+    <string name="raw_temperature_kelvin">Temperatura (Kelvin)</string>
+    <string name="raw_tint">Matiz (Tint)</string>
+    <string name="raw_camera_profile">Perfil de Câmera PH</string>
+    <string name="raw_highlight_recovery">Recuperação de Realces</string>
+    <string name="raw_luminance_nr">Ruído de Luminância (Linear)</string>
+    <string name="raw_color_nr">Ruído Cromático (Linear)</string>
+    <string name="raw_demosaic_method">Método de Demosaicing</string>
+    <string name="raw_tone_mapping">Mapeamento Tonal</string>
+    <string name="raw_working_space">Espaço de Trabalho Linear</string>
+    <string name="lut_missing_banner">LUT ausente neste dispositivo. Revincule o arquivo .cube ou remova o LUT antes de exportar.</string>
+    <string name="lut_relink_action">Revincular .cube</string>
+    <string name="lut_remove_action">Remover LUT</string>
+    <string name="lut_output_profile">Perfil de saída</string>
+
     <!-- Errors & Messages -->
     <string name="error_image_load">Não foi possível carregar a imagem. Verifique se o arquivo original ainda existe ou se o formato é suportado.</string>
     <string name="error_permission_camera">Permissão de câmera necessária para capturar fotografias.</string>

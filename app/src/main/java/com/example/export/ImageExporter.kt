@@ -16,11 +16,16 @@ import androidx.exifinterface.media.ExifInterface
 import com.example.domain.model.AdjustmentSettings
 import com.example.domain.model.ExportFormat
 import com.example.domain.model.ExportSettings
+import com.example.domain.model.MissingLutDependencyException
 import com.example.domain.model.PhotoProject
 import com.example.domain.model.ResolutionPreset
 import com.example.imageprocessing.DecodePolicy
 import com.example.imageprocessing.ImageDecoderUtil
 import com.example.imageprocessing.ImageProcessingEngine
+import com.example.raw.FloatRgbBuffer
+import com.example.raw.RawImageDecoder
+import com.example.raw.RawMemoryEstimator
+import com.example.raw.RawProcessingEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -39,13 +44,25 @@ data class ExportResult(
     val width: Int,
     val height: Int,
     val format: ExportFormat,
-    val exifPreserved: Boolean
+    val exifPreserved: Boolean,
+    val bitDepthPerChannel: Int = if (format.isHighBitDepth16) 16 else 8
 )
 
 class ImageExporter(
     private val context: Context,
     private val engine: ImageProcessingEngine
 ) {
+
+    private class RenderedExportPayload(
+        val floatBuffer: FloatRgbBuffer?,
+        val bitmap: Bitmap?,
+        val width: Int,
+        val height: Int
+    ) {
+        fun release() {
+            bitmap?.recycle()
+        }
+    }
 
     /**
      * Computes expected output dimensions given source dimensions, crop/rotation, and export preset.
@@ -92,7 +109,7 @@ class ImageExporter(
                 coroutineContext.ensureActive()
                 onProgress(0.80f)
                 val fileName = buildOutputFilename(project, settings)
-                encodeBitmapToFile(rendered, tempFile, settings.format, settings.quality)
+                encodePayloadToFile(rendered, tempFile, settings.format, settings.quality)
 
                 val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation) {
                     copyExifMetadata(Uri.parse(project.original.uriString), tempFile, settings.stripGps)
@@ -111,7 +128,7 @@ class ImageExporter(
                     exifPreserved = exifApplied
                 )
             } finally {
-                rendered.recycle()
+                rendered.release()
                 tempFile.delete()
             }
         }
@@ -134,7 +151,7 @@ class ImageExporter(
             try {
                 coroutineContext.ensureActive()
                 onProgress(0.85f)
-                encodeBitmapToFile(rendered, outFile, settings.format, settings.quality)
+                encodePayloadToFile(rendered, outFile, settings.format, settings.quality)
 
                 val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation) {
                     copyExifMetadata(Uri.parse(project.original.uriString), outFile, settings.stripGps)
@@ -156,7 +173,7 @@ class ImageExporter(
                     exifPreserved = exifApplied
                 )
             } finally {
-                rendered.recycle()
+                rendered.release()
                 if (!succeeded) outFile.delete()
             }
         }
@@ -175,7 +192,7 @@ class ImageExporter(
             try {
                 coroutineContext.ensureActive()
                 onProgress(0.84f)
-                encodeBitmapToFile(rendered, tempFile, settings.format, settings.quality)
+                encodePayloadToFile(rendered, tempFile, settings.format, settings.quality)
 
                 val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation) {
                     copyExifMetadata(Uri.parse(project.original.uriString), tempFile, settings.stripGps)
@@ -195,7 +212,7 @@ class ImageExporter(
                     exifPreserved = exifApplied
                 )
             } finally {
-                rendered.recycle()
+                rendered.release()
                 tempFile.delete()
             }
         }
@@ -218,7 +235,7 @@ class ImageExporter(
             try {
                 coroutineContext.ensureActive()
                 onProgress(0.85f)
-                encodeBitmapToFile(rendered, tempFile, settings.format, settings.quality)
+                encodePayloadToFile(rendered, tempFile, settings.format, settings.quality)
                 val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation) {
                     copyExifMetadata(Uri.parse(project.original.uriString), tempFile, settings.stripGps)
                 } else false
@@ -235,7 +252,7 @@ class ImageExporter(
                     exifPreserved = exifApplied
                 )
             } finally {
-                rendered.recycle()
+                rendered.release()
                 tempFile.delete()
             }
         }
@@ -246,8 +263,18 @@ class ImageExporter(
         adjustments: AdjustmentSettings,
         settings: ExportSettings,
         onProgress: (Float) -> Unit
-    ): Bitmap {
+    ): RenderedExportPayload {
         coroutineContext.ensureActive()
+
+        // Explicit missing-LUT guard BEFORE heavy decoding: never silently drop a referenced LUT on export!
+        if (!adjustments.lut.isNeutral() && !engine.lutEngine.isLutResolvable(adjustments.lut.lutId)) {
+            throw MissingLutDependencyException(adjustments.lut.lutId ?: "")
+        }
+
+        if (project.original.isRaw) {
+            return renderRawForExport(project, adjustments, settings, onProgress)
+        }
+
         onProgress(0.08f)
         val originalUri = Uri.parse(project.original.uriString)
         val targetMaxEdge = resolveTargetMaxEdge(settings)
@@ -269,11 +296,52 @@ class ImageExporter(
 
         coroutineContext.ensureActive()
         onProgress(0.20f)
+
+        // If user exports a non-RAW photo to 16-bit PNG/TIFF, run the full creative pipeline in 32-bit float
+        if (settings.format.isHighBitDepth16) {
+            val floatSrc = try {
+                bitmapToFloatRgbBuffer(source)
+            } finally {
+                source.recycle()
+            }
+            val processedFloat = engine.processFloatBuffer(
+                source = floatSrc,
+                settings = adjustments,
+                applyCropAndGeometry = true,
+                strictRequireLut = true
+            ) { tileFrac ->
+                onProgress(0.20f + tileFrac * 0.48f)
+            }
+            coroutineContext.ensureActive()
+            onProgress(0.70f)
+            val resizedFloat = if (targetMaxEdge != null) {
+                processedFloat.downsampleToMaxEdge(targetMaxEdge)
+            } else {
+                processedFloat
+            }
+            if (targetMaxEdge == null) {
+                val (expW, expH) = computeExpectedDimensions(decodedW, decodedH, adjustments, settings)
+                if (abs(resizedFloat.width - expW) > 2 || abs(resizedFloat.height - expH) > 2) {
+                    error("Dimensões de exportação inconsistentes: obtido ${resizedFloat.width}×${resizedFloat.height}, esperado ${expW}×${expH}.")
+                }
+            }
+            if (settings.watermarkText.isNotBlank()) {
+                blendWatermarkOntoFloatBuffer(resizedFloat, settings.watermarkText.trim())
+            }
+            return RenderedExportPayload(
+                floatBuffer = resizedFloat,
+                bitmap = null,
+                width = resizedFloat.width,
+                height = resizedFloat.height
+            )
+        }
+
         val processed = try {
             engine.processBitmap(
                 source = source,
                 settings = adjustments,
-                applyCropAndGeometry = true
+                applyCropAndGeometry = true,
+                strictRequireLut = true
             ) { tileFrac ->
                 onProgress(0.20f + tileFrac * 0.48f)
             }
@@ -308,15 +376,172 @@ class ImageExporter(
             }
         }
 
-        if (settings.watermarkText.isNotBlank()) {
+        val finalBmp = if (settings.watermarkText.isNotBlank()) {
             val mutable = if (resized.isMutable) resized else resized.copy(Bitmap.Config.ARGB_8888, true).also {
                 resized.recycle()
             }
             drawWatermark(mutable, settings.watermarkText.trim())
-            return mutable
+            mutable
+        } else {
+            resized
         }
 
-        return resized
+        return RenderedExportPayload(
+            floatBuffer = null,
+            bitmap = finalBmp,
+            width = finalBmp.width,
+            height = finalBmp.height
+        )
+    }
+
+    /**
+     * Genuine full-resolution RAW/DNG export path:
+     * 1. Decodes original sensor data via [RawImageDecoder] (NEVER embedded JPEG preview).
+     * 2. Validates memory budget upfront via [RawMemoryEstimator.requireWithinBudget].
+     * 3. Develops scene-linear 32-bit float RGB buffer via [RawProcessingEngine.develop].
+     * 4. Executes all creative adjustments, LUTs, masks, effects, detail, and crop in 32-bit float.
+     * 5. Keeps 32-bit float directly into 16-bit PNG/TIFF encoders, or converts to 8-bit ONLY at final step.
+     */
+    private suspend fun renderRawForExport(
+        project: PhotoProject,
+        adjustments: AdjustmentSettings,
+        settings: ExportSettings,
+        onProgress: (Float) -> Unit
+    ): RenderedExportPayload {
+        coroutineContext.ensureActive()
+        onProgress(0.06f)
+        val originalUri = Uri.parse(project.original.uriString)
+        val targetMaxEdge = resolveTargetMaxEdge(settings)
+
+        // Pre-validate memory budget when metadata dimensions are known
+        project.original.rawMetadata?.let { meta ->
+            if (meta.rawWidth > 0 && meta.rawHeight > 0) {
+                RawMemoryEstimator.requireWithinBudget(
+                    width = meta.rawWidth,
+                    height = meta.rawHeight,
+                    samplesPerPixel = if (meta.isLinearDng) 3 else 1,
+                    fileSizeBytes = project.original.fileSizeBytes,
+                    for16BitExport = settings.format.isHighBitDepth16
+                )
+            }
+        }
+
+        val rawFrame = RawImageDecoder.decodeFromUri(context, originalUri)
+        RawMemoryEstimator.requireWithinBudget(
+            width = rawFrame.width,
+            height = rawFrame.height,
+            samplesPerPixel = rawFrame.samplesPerPixel,
+            fileSizeBytes = project.original.fileSizeBytes,
+            for16BitExport = settings.format.isHighBitDepth16
+        )
+
+        coroutineContext.ensureActive()
+        onProgress(0.20f)
+        val developed = RawProcessingEngine.develop(
+            frame = rawFrame,
+            settings = adjustments.rawDevelopment,
+            maxLongEdge = null
+        ) { rawFrac ->
+            onProgress(0.20f + rawFrac * 0.25f)
+        }
+        val decodedW = developed.width
+        val decodedH = developed.height
+
+        coroutineContext.ensureActive()
+        val processedFloat = engine.processFloatBuffer(
+            source = developed,
+            settings = adjustments,
+            applyCropAndGeometry = true,
+            strictRequireLut = true
+        ) { tileFrac ->
+            onProgress(0.45f + tileFrac * 0.27f)
+        }
+
+        coroutineContext.ensureActive()
+        onProgress(0.74f)
+        val resizedFloat = if (targetMaxEdge != null) {
+            processedFloat.downsampleToMaxEdge(targetMaxEdge)
+        } else {
+            processedFloat
+        }
+
+        if (targetMaxEdge == null) {
+            val (expW, expH) = computeExpectedDimensions(decodedW, decodedH, adjustments, settings)
+            if (abs(resizedFloat.width - expW) > 2 || abs(resizedFloat.height - expH) > 2) {
+                error("Dimensões de exportação RAW inconsistentes: obtido ${resizedFloat.width}×${resizedFloat.height}, esperado ${expW}×${expH}.")
+            }
+        }
+
+        if (settings.format.isHighBitDepth16) {
+            if (settings.watermarkText.isNotBlank()) {
+                blendWatermarkOntoFloatBuffer(resizedFloat, settings.watermarkText.trim())
+            }
+            return RenderedExportPayload(
+                floatBuffer = resizedFloat,
+                bitmap = null,
+                width = resizedFloat.width,
+                height = resizedFloat.height
+            )
+        }
+
+        // Convert to 8-bit ONLY at the final step for JPEG/PNG 8-bit/WebP
+        val bmp = resizedFloat.toDisplayBitmap8Bit()
+        if (settings.watermarkText.isNotBlank()) {
+            drawWatermark(bmp, settings.watermarkText.trim())
+        }
+        return RenderedExportPayload(
+            floatBuffer = null,
+            bitmap = bmp,
+            width = bmp.width,
+            height = bmp.height
+        )
+    }
+
+    private fun bitmapToFloatRgbBuffer(bitmap: Bitmap): FloatRgbBuffer {
+        val w = bitmap.width
+        val h = bitmap.height
+        val buf = FloatRgbBuffer.allocate(w, h)
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            val off = y * w
+            for (x in 0 until w) {
+                val p = row[x]
+                buf.r[off + x] = ((p ushr 16) and 0xFF) / 255f
+                buf.g[off + x] = ((p ushr 8) and 0xFF) / 255f
+                buf.b[off + x] = (p and 0xFF) / 255f
+            }
+        }
+        return buf
+    }
+
+    private fun blendWatermarkOntoFloatBuffer(buffer: FloatRgbBuffer, text: String) {
+        val overlay = Bitmap.createBitmap(buffer.width, buffer.height, Bitmap.Config.ARGB_8888)
+        try {
+            drawWatermark(overlay, text)
+            val w = buffer.width
+            val h = buffer.height
+            val row = IntArray(w)
+            for (y in 0 until h) {
+                overlay.getPixels(row, 0, w, 0, y, w, 1)
+                val off = y * w
+                for (x in 0 until w) {
+                    val p = row[x]
+                    val a = ((p ushr 24) and 0xFF) / 255f
+                    if (a > 0.001f) {
+                        val wr = ((p ushr 16) and 0xFF) / 255f
+                        val wg = ((p ushr 8) and 0xFF) / 255f
+                        val wb = (p and 0xFF) / 255f
+                        val invA = 1f - a
+                        buffer.r[off + x] = (buffer.r[off + x] * invA + wr * a).coerceIn(0f, 1f)
+                        buffer.g[off + x] = (buffer.g[off + x] * invA + wg * a).coerceIn(0f, 1f)
+                        buffer.b[off + x] = (buffer.b[off + x] * invA + wb * a).coerceIn(0f, 1f)
+                    }
+                }
+            }
+        } finally {
+            overlay.recycle()
+        }
     }
 
     private fun resolveTargetMaxEdge(settings: ExportSettings): Int? = when (settings.resolutionPreset) {
@@ -355,7 +580,36 @@ class ImageExporter(
         canvas.drawText(text, bitmap.width - pad, bitmap.height - pad, paint)
     }
 
-    private fun encodeBitmapToFile(bitmap: Bitmap, file: File, format: ExportFormat, quality: Int) {
+    private suspend fun encodePayloadToFile(
+        payload: RenderedExportPayload,
+        file: File,
+        format: ExportFormat,
+        quality: Int
+    ) {
+        if (format == ExportFormat.PNG_16BIT) {
+            val buf = payload.floatBuffer ?: error("Buffer de alta profundidade indisponível para PNG 16-bit.")
+            FileOutputStream(file).use { out ->
+                Png16BitEncoder.encode(
+                    buffer = buf,
+                    output = out,
+                    checkCancellation = { /* checked by caller */ }
+                )
+            }
+            return
+        }
+        if (format == ExportFormat.TIFF_16BIT) {
+            val buf = payload.floatBuffer ?: error("Buffer de alta profundidade indisponível para TIFF 16-bit.")
+            FileOutputStream(file).use { out ->
+                Tiff16BitEncoder.encode(
+                    buffer = buf,
+                    output = out,
+                    checkCancellation = { /* checked by caller */ }
+                )
+            }
+            return
+        }
+
+        val bitmap = payload.bitmap ?: error("Imagem renderizada indisponível para exportação.")
         val compressFormat = when (format) {
             ExportFormat.JPEG -> Bitmap.CompressFormat.JPEG
             ExportFormat.PNG -> Bitmap.CompressFormat.PNG
@@ -371,6 +625,7 @@ class ImageExporter(
                 @Suppress("DEPRECATION")
                 Bitmap.CompressFormat.WEBP
             }
+            ExportFormat.PNG_16BIT, ExportFormat.TIFF_16BIT -> error("Formato 16-bit tratado separadamente.")
         }
         val effectiveQuality = if (format.isLossless) 100 else quality.coerceIn(10, 100)
         FileOutputStream(file).use { out ->
@@ -424,7 +679,7 @@ class ImageExporter(
                 }
             }
 
-            dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "PH Studio Android")
+            dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "PH Studio Android 1.3")
             dstExif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             dstExif.saveAttributes()
             true

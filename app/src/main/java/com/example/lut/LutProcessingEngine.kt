@@ -80,9 +80,18 @@ class LutProcessingEngine(
         }
     }
 
+    fun isLutResolvable(lutId: String?): Boolean {
+        if (lutId.isNullOrBlank()) return true
+        return resolveLut(lutId) != null
+    }
+
     /**
      * Applies [settings] in-place to float RGB tile buffers (`0f..1f` working sRGB).
-     * Guaranteed no-op when intensity <= 0.01% or no LUT can be resolved.
+     * Guaranteed no-op when intensity <= 0.01% or lutId is null/blank.
+     *
+     * When [strictRequireLut] is true (used by export and strict validation), throws
+     * [com.example.domain.model.MissingLutDependencyException] instead of silently skipping
+     * an unresolvable LUT dependency.
      */
     fun applyLutFloat(
         rBuf: FloatArray,
@@ -90,15 +99,29 @@ class LutProcessingEngine(
         bBuf: FloatArray,
         count: Int,
         settings: LutSettings,
-        preloadedLut: ParsedCubeLut? = null
+        preloadedLut: ParsedCubeLut? = null,
+        strictRequireLut: Boolean = false
     ) {
         if (settings.isNeutral()) return
-        val lut = preloadedLut ?: resolveLut(settings.lutId) ?: return
+        val lut = preloadedLut ?: resolveLut(settings.lutId)
+        if (lut == null) {
+            if (strictRequireLut && !settings.lutId.isNullOrBlank()) {
+                throw com.example.domain.model.MissingLutDependencyException(settings.lutId)
+            }
+            return
+        }
         val strength = (settings.intensity / 100f).coerceIn(0f, 1f)
         if (strength <= 0.0001f) return
 
-        val profile = settings.inputColorProfile
-        val convertProfile = profile != ColorProfile.SRGB && profile.isSupportedForProcessing
+        val inProfile = settings.inputColorProfile
+        val outProfile = settings.effectiveOutputColorProfile
+        val inTransfer = settings.effectiveInputTransferFunction
+        val outTransfer = settings.effectiveOutputTransferFunction
+
+        val convertInput = (inProfile != ColorProfile.SRGB || inTransfer != com.example.domain.model.TransferFunction.SRGB) &&
+            inProfile.isSupportedForProcessing && inTransfer.isSupportedForProcessing
+        val convertOutput = (outProfile != ColorProfile.SRGB || outTransfer != com.example.domain.model.TransferFunction.SRGB) &&
+            outProfile.isSupportedForProcessing && outTransfer.isSupportedForProcessing
         val useTetrahedral = settings.interpolation == LutInterpolationMode.TETRAHEDRAL
 
         val table1D = lut.table1D
@@ -125,13 +148,13 @@ class LutProcessingEngine(
             rgb[1] = origG
             rgb[2] = origB
 
-            if (convertProfile) {
-                ColorSpaceConverter.srgbToProfile(rgb, profile)
+            if (convertInput) {
+                ColorSpaceConverter.srgbToProfile(rgb, inProfile, inTransfer)
             }
 
             // Normalize input domain [domainMin..domainMax] -> [0..1]
             var r = ((rgb[0] - minR) * invRangeR).coerceIn(0f, 1f)
-            var g = ((rgb[1] - minG) * invRangeG).coerceIn(0f, 1f)
+            var g = ((rgb[1] - minG) * invRangeG).coerceAtLeast(0f).coerceAtMost(1f)
             var b = ((rgb[2] - minB) * invRangeB).coerceIn(0f, 1f)
 
             // 1D LUT stage (independent per-channel linear interpolation)
@@ -157,8 +180,8 @@ class LutProcessingEngine(
                 rgb[2] = b
             }
 
-            if (convertProfile) {
-                ColorSpaceConverter.profileToSrgb(rgb, profile)
+            if (convertOutput) {
+                ColorSpaceConverter.profileToSrgb(rgb, outProfile, outTransfer)
             }
 
             val finalR = rgb[0].coerceIn(0f, 1f)

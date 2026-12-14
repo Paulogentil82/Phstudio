@@ -181,7 +181,13 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Espaço de trabalho: sRGB float 32-bit. Perfis de LUT suportados: sRGB, Rec.709, Display P3, Adobe RGB e Linear RGB. Curvas Log de câmera, RAW/DNG e HDR 10-bit ainda não são suportados nesta versão.",
+                        text = "Pipeline RAW/DNG em ponto flutuante 32-bit linear (Bayer CFA e Linear DNG) com espaços ProPhoto RGB, Display P3, Adobe RGB e sRGB Linear, perfis independentes de entrada/saída de LUTs e exportação real em PNG 16-bit e TIFF 16-bit.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Decodificador RAW: ${com.example.raw.NativeLibRawBackend.statusDescriptionPt}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

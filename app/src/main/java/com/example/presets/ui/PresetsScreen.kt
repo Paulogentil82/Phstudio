@@ -56,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.AppContainer
 import com.example.domain.model.LutCategory
+import com.example.domain.model.LutDependencyUsage
 import com.example.domain.model.LutDescriptor
 import com.example.domain.model.Preset
 import com.example.domain.model.PresetCategory
@@ -733,10 +735,36 @@ fun PresetsScreen(
     }
 
     deleteLutTarget?.let { target ->
+        var usage by remember(target.id) { mutableStateOf<LutDependencyUsage?>(null) }
+        LaunchedEffect(target.id) {
+            usage = container.lutRepository.findLutDependents(
+                lutId = target.id,
+                projectDao = container.database.photoProjectDao(),
+                presetDao = container.database.presetDao(),
+                serializer = container.serializer
+            )
+        }
+        val dep = usage
+        val warningMessage = buildString {
+            append("O arquivo .cube armazenado localmente será removido.")
+            if (dep != null && dep.isInUse) {
+                append("\n\nAtenção: este LUT está em uso por ")
+                val parts = buildList {
+                    if (dep.referencingProjectNames.isNotEmpty()) {
+                        add("${dep.referencingProjectNames.size} projeto(s): ${dep.referencingProjectNames.take(5).joinToString(", ")}")
+                    }
+                    if (dep.referencingPresetNames.isNotEmpty()) {
+                        add("${dep.referencingPresetNames.size} predefinição(ões): ${dep.referencingPresetNames.take(5).joinToString(", ")}")
+                    }
+                }
+                append(parts.joinToString(" e "))
+                append(".\n\nAo excluir, esses itens exibirão aviso de LUT ausente e exigirão revinculação antes de exportar.")
+            }
+        }
         AlertDialog(
             onDismissRequest = { deleteLutTarget = null },
             title = { Text("Excluir LUT \"${target.name}\"?") },
-            text = { Text("O arquivo .cube armazenado localmente será removido.") },
+            text = { Text(warningMessage) },
             confirmButton = {
                 Button(onClick = {
                     scope.launch { container.lutRepository.deleteImportedLut(target.id) }

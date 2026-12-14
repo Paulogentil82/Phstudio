@@ -1,146 +1,188 @@
 package com.example.lut
 
 import com.example.domain.model.ColorProfile
+import com.example.domain.model.TransferFunction
 import com.example.imageprocessing.ColorMath
 import kotlin.math.pow
 
 /**
- * Float-precision color space conversions between PH Studio's working space (sRGB D65)
- * and supported photographic / LUT color spaces:
+ * Float-precision color space & transfer-function conversions between PH Studio's display-referred
+ * sRGB D65 pipeline and supported photographic / LUT / RAW color spaces:
  *
- * - [ColorProfile.SRGB]: Identity (IEC 61966-2-1 transfer, sRGB/Rec.709 primaries).
- * - [ColorProfile.REC_709]: Same D65 primaries as sRGB; converts transfer function between
- *   IEC 61966-2-1 sRGB and ITU-R BT.709 OETF/EOTF.
+ * - [ColorProfile.SRGB]: IEC 61966-2-1 transfer, sRGB/Rec.709 D65 primaries.
+ * - [ColorProfile.REC_709]: sRGB/Rec.709 D65 primaries with ITU-R BT.709 OETF/EOTF.
  * - [ColorProfile.LINEAR_RGB]: Linear light (gamma 1.0) with sRGB/Rec.709 D65 primaries.
- * - [ColorProfile.DISPLAY_P3]: sRGB transfer function with DCI-P3 D65 primaries, converted
- *   through linear light via standard 3x3 sRGB <-> Display P3 D65 matrices.
- * - [ColorProfile.ADOBE_RGB]: Gamma 2.19921875 (~2.2) with Adobe RGB (1998) D65 primaries,
- *   converted through linear light via standard 3x3 sRGB <-> Adobe RGB D65 matrices.
+ * - [ColorProfile.DISPLAY_P3]: DCI-P3 D65 primaries with sRGB transfer (or explicit override).
+ * - [ColorProfile.ADOBE_RGB]: Adobe RGB (1998) D65 primaries with gamma 2.19921875 (~2.2).
+ * - [ColorProfile.PROPHOTO_RGB]: ROMM / ProPhoto RGB primaries (Bradford D50<->D65 adapted)
+ *   with ISO 22028-2 gamma 1.8 transfer function.
  *
- * Gamut mapping decision: Out-of-gamut components produced when mapping wider spaces (Display P3,
- * Adobe RGB) back into working sRGB are clamped smoothly into [0, 1] after linear-light matrix
- * transform. Unsupported profiles ([ColorProfile.LOG_UNSUPPORTED], [ColorProfile.FUTURE_RAW],
- * [ColorProfile.FUTURE_HDR]) are never silently faked as Log/HDR transforms — callers must warn
- * the user and treat them as pass-through sRGB when explicitly previewed.
+ * Independent input and output profiles/transfer functions are supported via
+ * [srgbToProfile] and [profileToSrgb] so LUTs mapping between different input and output
+ * encodings (e.g., Linear/P3/Rec.709 -> sRGB) are evaluated accurately.
  */
 object ColorSpaceConverter {
 
     // Linear sRGB -> Linear Display P3 (D65)
-    private val SRGB_TO_P3 = floatArrayOf(
+    val SRGB_TO_P3 = floatArrayOf(
         0.8224621f, 0.1775380f, 0.0000000f,
         0.0331942f, 0.9668058f, 0.0000000f,
         0.0170826f, 0.0723974f, 0.9105199f
     )
 
     // Linear Display P3 -> Linear sRGB (D65)
-    private val P3_TO_SRGB = floatArrayOf(
+    val P3_TO_SRGB = floatArrayOf(
         1.2249401f, -0.2249402f, 0.0000000f,
         -0.0420569f, 1.0420570f, 0.0000000f,
         -0.0196376f, -0.0786361f, 1.0982736f
     )
 
     // Linear sRGB -> Linear Adobe RGB 1998 (D65)
-    private val SRGB_TO_ADOBE = floatArrayOf(
+    val SRGB_TO_ADOBE = floatArrayOf(
         0.7151687f, 0.2848313f, 0.0000000f,
         0.0000000f, 1.0000000f, 0.0000000f,
         0.0000000f, 0.0411697f, 0.9588303f
     )
 
     // Linear Adobe RGB 1998 -> Linear sRGB (D65)
-    private val ADOBE_TO_SRGB = floatArrayOf(
+    val ADOBE_TO_SRGB = floatArrayOf(
         1.3982832f, -0.3982832f, 0.0000000f,
         0.0000000f, 1.0000000f, 0.0000000f,
         0.0000000f, -0.0429375f, 1.0429375f
     )
 
+    // Linear sRGB (D65) -> Linear ProPhoto / ROMM RGB (D50, Bradford-adapted)
+    val SRGB_TO_PROPHOTO = floatArrayOf(
+        0.5293173f, 0.3300922f, 0.1405905f,
+        0.0983682f, 0.8734648f, 0.0281670f,
+        0.0168789f, 0.1176627f, 0.8654584f
+    )
+
+    // Linear ProPhoto / ROMM RGB (D50, Bradford-adapted) -> Linear sRGB (D65)
+    val PROPHOTO_TO_SRGB = floatArrayOf(
+        2.0341930f, -0.7274203f, -0.3067661f,
+        -0.2288274f, 1.2317539f, -0.0029219f,
+        -0.0085648f, -0.1532726f, 1.1618394f
+    )
+
     private const val ADOBE_GAMMA = 2.19921875f
     private const val INV_ADOBE_GAMMA = 1f / ADOBE_GAMMA
+    private const val PROPHOTO_GAMMA = 1.8f
+    private const val INV_PROPHOTO_GAMMA = 1f / PROPHOTO_GAMMA
 
-    /** Converts working sRGB [rgb] in-place into [target] profile encoding. */
-    fun srgbToProfile(rgb: FloatArray, target: ColorProfile) {
+    /**
+     * Converts working sRGB [rgb] in-place into [target] profile encoding, optionally overriding
+     * the transfer function with [transferOverride].
+     */
+    fun srgbToProfile(
+        rgb: FloatArray,
+        target: ColorProfile,
+        transferOverride: TransferFunction? = null
+    ) {
+        val transfer = transferOverride ?: target.defaultTransferFunction
+        if (target == ColorProfile.SRGB && transfer == TransferFunction.SRGB) return
+        if (!target.isSupportedForProcessing || !transfer.isSupportedForProcessing) return
+
+        // 1. Decode working sRGB to linear sRGB D65
+        var lr = ColorMath.srgbToLinear(rgb[0])
+        var lg = ColorMath.srgbToLinear(rgb[1])
+        var lb = ColorMath.srgbToLinear(rgb[2])
+
+        // 2. Convert linear sRGB primaries -> target primaries
         when (target) {
-            ColorProfile.SRGB,
-            ColorProfile.LOG_UNSUPPORTED,
-            ColorProfile.FUTURE_RAW,
-            ColorProfile.FUTURE_HDR -> return
-
-            ColorProfile.LINEAR_RGB -> {
-                rgb[0] = ColorMath.srgbToLinear(rgb[0])
-                rgb[1] = ColorMath.srgbToLinear(rgb[1])
-                rgb[2] = ColorMath.srgbToLinear(rgb[2])
-            }
-
-            ColorProfile.REC_709 -> {
-                rgb[0] = linearToRec709(ColorMath.srgbToLinear(rgb[0]))
-                rgb[1] = linearToRec709(ColorMath.srgbToLinear(rgb[1]))
-                rgb[2] = linearToRec709(ColorMath.srgbToLinear(rgb[2]))
-            }
-
             ColorProfile.DISPLAY_P3 -> {
-                val lr = ColorMath.srgbToLinear(rgb[0])
-                val lg = ColorMath.srgbToLinear(rgb[1])
-                val lb = ColorMath.srgbToLinear(rgb[2])
                 applyMatrix3x3(lr, lg, lb, SRGB_TO_P3, rgb)
-                rgb[0] = ColorMath.linearToSrgb(rgb[0].coerceIn(0f, 1f))
-                rgb[1] = ColorMath.linearToSrgb(rgb[1].coerceIn(0f, 1f))
-                rgb[2] = ColorMath.linearToSrgb(rgb[2].coerceIn(0f, 1f))
+                lr = rgb[0]; lg = rgb[1]; lb = rgb[2]
             }
-
             ColorProfile.ADOBE_RGB -> {
-                val lr = ColorMath.srgbToLinear(rgb[0])
-                val lg = ColorMath.srgbToLinear(rgb[1])
-                val lb = ColorMath.srgbToLinear(rgb[2])
                 applyMatrix3x3(lr, lg, lb, SRGB_TO_ADOBE, rgb)
-                rgb[0] = rgb[0].coerceIn(0f, 1f).pow(INV_ADOBE_GAMMA)
-                rgb[1] = rgb[1].coerceIn(0f, 1f).pow(INV_ADOBE_GAMMA)
-                rgb[2] = rgb[2].coerceIn(0f, 1f).pow(INV_ADOBE_GAMMA)
+                lr = rgb[0]; lg = rgb[1]; lb = rgb[2]
             }
+            ColorProfile.PROPHOTO_RGB -> {
+                applyMatrix3x3(lr, lg, lb, SRGB_TO_PROPHOTO, rgb)
+                lr = rgb[0]; lg = rgb[1]; lb = rgb[2]
+            }
+            else -> Unit // sRGB / Rec.709 / Linear share sRGB D65 primaries
+        }
+
+        // 3. Apply target transfer function
+        rgb[0] = encodeTransfer(lr, transfer)
+        rgb[1] = encodeTransfer(lg, transfer)
+        rgb[2] = encodeTransfer(lb, transfer)
+    }
+
+    /**
+     * Converts [source] profile encoding [rgb] in-place back into working sRGB [0, 1],
+     * optionally using an explicit [transferOverride].
+     */
+    fun profileToSrgb(
+        rgb: FloatArray,
+        source: ColorProfile,
+        transferOverride: TransferFunction? = null
+    ) {
+        val transfer = transferOverride ?: source.defaultTransferFunction
+        if (!source.isSupportedForProcessing || !transfer.isSupportedForProcessing) {
+            rgb[0] = rgb[0].coerceIn(0f, 1f)
+            rgb[1] = rgb[1].coerceIn(0f, 1f)
+            rgb[2] = rgb[2].coerceIn(0f, 1f)
+            return
+        }
+        if (source == ColorProfile.SRGB && transfer == TransferFunction.SRGB) {
+            rgb[0] = rgb[0].coerceIn(0f, 1f)
+            rgb[1] = rgb[1].coerceIn(0f, 1f)
+            rgb[2] = rgb[2].coerceIn(0f, 1f)
+            return
+        }
+
+        // 1. Decode source transfer function -> linear light in source primaries
+        var lr = decodeTransfer(rgb[0], transfer)
+        var lg = decodeTransfer(rgb[1], transfer)
+        var lb = decodeTransfer(rgb[2], transfer)
+
+        // 2. Convert source primaries -> linear sRGB D65
+        when (source) {
+            ColorProfile.DISPLAY_P3 -> {
+                applyMatrix3x3(lr, lg, lb, P3_TO_SRGB, rgb)
+                lr = rgb[0]; lg = rgb[1]; lb = rgb[2]
+            }
+            ColorProfile.ADOBE_RGB -> {
+                applyMatrix3x3(lr, lg, lb, ADOBE_TO_SRGB, rgb)
+                lr = rgb[0]; lg = rgb[1]; lb = rgb[2]
+            }
+            ColorProfile.PROPHOTO_RGB -> {
+                applyMatrix3x3(lr, lg, lb, PROPHOTO_TO_SRGB, rgb)
+                lr = rgb[0]; lg = rgb[1]; lb = rgb[2]
+            }
+            else -> Unit
+        }
+
+        // 3. Encode into working sRGB [0, 1]
+        rgb[0] = ColorMath.linearToSrgb(lr.coerceIn(0f, 1f))
+        rgb[1] = ColorMath.linearToSrgb(lg.coerceIn(0f, 1f))
+        rgb[2] = ColorMath.linearToSrgb(lb.coerceIn(0f, 1f))
+    }
+
+    fun encodeTransfer(linear: Float, transfer: TransferFunction): Float {
+        val c = linear.coerceIn(0f, 1f)
+        return when (transfer) {
+            TransferFunction.SRGB -> ColorMath.linearToSrgb(c)
+            TransferFunction.BT_709 -> linearToRec709(c)
+            TransferFunction.GAMMA_2_2 -> c.pow(INV_ADOBE_GAMMA)
+            TransferFunction.GAMMA_1_8 -> linearToProPhoto(c)
+            TransferFunction.LINEAR -> c
+            TransferFunction.LOG_UNSUPPORTED -> ColorMath.linearToSrgb(c)
         }
     }
 
-    /** Converts [source] profile encoding [rgb] in-place back into working sRGB [0, 1]. */
-    fun profileToSrgb(rgb: FloatArray, source: ColorProfile) {
-        when (source) {
-            ColorProfile.SRGB,
-            ColorProfile.LOG_UNSUPPORTED,
-            ColorProfile.FUTURE_RAW,
-            ColorProfile.FUTURE_HDR -> {
-                rgb[0] = rgb[0].coerceIn(0f, 1f)
-                rgb[1] = rgb[1].coerceIn(0f, 1f)
-                rgb[2] = rgb[2].coerceIn(0f, 1f)
-            }
-
-            ColorProfile.LINEAR_RGB -> {
-                rgb[0] = ColorMath.linearToSrgb(rgb[0])
-                rgb[1] = ColorMath.linearToSrgb(rgb[1])
-                rgb[2] = ColorMath.linearToSrgb(rgb[2])
-            }
-
-            ColorProfile.REC_709 -> {
-                rgb[0] = ColorMath.linearToSrgb(rec709ToLinear(rgb[0]))
-                rgb[1] = ColorMath.linearToSrgb(rec709ToLinear(rgb[1]))
-                rgb[2] = ColorMath.linearToSrgb(rec709ToLinear(rgb[2]))
-            }
-
-            ColorProfile.DISPLAY_P3 -> {
-                val lr = ColorMath.srgbToLinear(rgb[0].coerceIn(0f, 1f))
-                val lg = ColorMath.srgbToLinear(rgb[1].coerceIn(0f, 1f))
-                val lb = ColorMath.srgbToLinear(rgb[2].coerceIn(0f, 1f))
-                applyMatrix3x3(lr, lg, lb, P3_TO_SRGB, rgb)
-                rgb[0] = ColorMath.linearToSrgb(rgb[0].coerceIn(0f, 1f))
-                rgb[1] = ColorMath.linearToSrgb(rgb[1].coerceIn(0f, 1f))
-                rgb[2] = ColorMath.linearToSrgb(rgb[2].coerceIn(0f, 1f))
-            }
-
-            ColorProfile.ADOBE_RGB -> {
-                val lr = rgb[0].coerceIn(0f, 1f).pow(ADOBE_GAMMA)
-                val lg = rgb[1].coerceIn(0f, 1f).pow(ADOBE_GAMMA)
-                val lb = rgb[2].coerceIn(0f, 1f).pow(ADOBE_GAMMA)
-                applyMatrix3x3(lr, lg, lb, ADOBE_TO_SRGB, rgb)
-                rgb[0] = ColorMath.linearToSrgb(rgb[0].coerceIn(0f, 1f))
-                rgb[1] = ColorMath.linearToSrgb(rgb[1].coerceIn(0f, 1f))
-                rgb[2] = ColorMath.linearToSrgb(rgb[2].coerceIn(0f, 1f))
-            }
+    fun decodeTransfer(encoded: Float, transfer: TransferFunction): Float {
+        val c = encoded.coerceIn(0f, 1f)
+        return when (transfer) {
+            TransferFunction.SRGB -> ColorMath.srgbToLinear(c)
+            TransferFunction.BT_709 -> rec709ToLinear(c)
+            TransferFunction.GAMMA_2_2 -> c.pow(ADOBE_GAMMA)
+            TransferFunction.GAMMA_1_8 -> proPhotoToLinear(c)
+            TransferFunction.LINEAR -> c
+            TransferFunction.LOG_UNSUPPORTED -> ColorMath.srgbToLinear(c)
         }
     }
 
@@ -162,7 +204,27 @@ object ColorSpaceConverter {
         }
     }
 
-    private fun applyMatrix3x3(r: Float, g: Float, b: Float, m: FloatArray, out: FloatArray) {
+    /** ISO 22028-2 ROMM / ProPhoto RGB OETF (gamma 1.8 with linear toe below 1/512). */
+    fun linearToProPhoto(linear: Float): Float {
+        val c = linear.coerceIn(0f, 1f)
+        return if (c < 1f / 512f) {
+            16f * c
+        } else {
+            c.pow(INV_PROPHOTO_GAMMA).coerceIn(0f, 1f)
+        }
+    }
+
+    /** ISO 22028-2 ROMM / ProPhoto RGB EOTF. */
+    fun proPhotoToLinear(v: Float): Float {
+        val c = v.coerceIn(0f, 1f)
+        return if (c < 16f / 512f) {
+            c / 16f
+        } else {
+            c.pow(PROPHOTO_GAMMA).coerceIn(0f, 1f)
+        }
+    }
+
+    fun applyMatrix3x3(r: Float, g: Float, b: Float, m: FloatArray, out: FloatArray) {
         out[0] = m[0] * r + m[1] * g + m[2] * b
         out[1] = m[3] * r + m[4] * g + m[5] * b
         out[2] = m[6] * r + m[7] * g + m[8] * b

@@ -126,8 +126,16 @@ fun ExportBottomSheet(
             ) {
                 Column {
                     Text(stringResource(R.string.export_title), style = MaterialTheme.typography.titleMedium)
+                    val sourceLabel = if (project.original.isRaw) {
+                        val meta = project.original.rawMetadata
+                        val bits = meta?.bitDepth ?: 12
+                        val fmt = meta?.format?.badgeText ?: project.original.fileFormatLabel
+                        "RAW $fmt ${bits}-bit • ${project.original.width}×${project.original.height} px • Motor Float 32-bit"
+                    } else {
+                        "Original: ${project.original.width}×${project.original.height} px • ${project.original.fileFormatLabel} • sRGB"
+                    }
                     Text(
-                        text = "Original: ${project.original.width}×${project.original.height} px • sRGB",
+                        text = sourceLabel,
                         style = NumericReadoutStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -297,7 +305,7 @@ fun ExportBottomSheet(
 
             exportState.lastResult?.let { res ->
                 Text(
-                    text = "Concluído: ${res.displayName} (${res.width}×${res.height} px)",
+                    text = "Concluído: ${res.displayName} (${res.width}×${res.height} px • ${res.bitDepthPerChannel}-bit/canal)",
                     style = NumericReadoutStyle,
                     color = MaterialTheme.colorScheme.primary
                 )

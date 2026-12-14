@@ -382,6 +382,7 @@ data class MaskSettings(
 @JsonClass(generateAdapter = true)
 data class AdjustmentSettings(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    val rawDevelopment: com.example.raw.RawDevelopmentSettings = com.example.raw.RawDevelopmentSettings(),
     val light: LightAdjustments = LightAdjustments(),
     val color: ColorAdjustments = ColorAdjustments(),
     val curves: ToneCurveSettings = ToneCurveSettings(),
@@ -394,10 +395,15 @@ data class AdjustmentSettings(
     val geometry: GeometrySettings = GeometrySettings(),
     val masks: MaskSettings = MaskSettings(),
     val appliedPresetId: String? = null,
-    val presetIntensity: Float = 100f // 0..200%
+    val presetIntensity: Float = 100f, // 0..200%
+    /** Optional absolute Kelvin extracted from XMP for direct RAW white balance routing without double correction. */
+    val xmpRawKelvin: Int? = null,
+    /** Optional tint extracted from XMP (-150..+150) for direct RAW white balance routing. */
+    val xmpRawTint: Float? = null
 ) {
     fun isNeutral(): Boolean =
-        light.isNeutral() && color.isNeutral() && curves.isNeutral() &&
+        rawDevelopment.isNeutral() &&
+            light.isNeutral() && color.isNeutral() && curves.isNeutral() &&
             hsl.isNeutral() && colorGrading.isNeutral() && lut.isNeutral() &&
             effects.isNeutral() && detail.isNeutral() && crop.isNeutral() &&
             geometry.isNeutral() && masks.isNeutral()
@@ -421,6 +427,7 @@ data class AdjustmentSettings(
         source: AdjustmentSettings,
         categories: Set<SyncCategory>
     ): AdjustmentSettings = copy(
+        rawDevelopment = if (SyncCategory.RAW_DEVELOPMENT in categories) source.rawDevelopment else rawDevelopment,
         light = if (SyncCategory.LIGHT in categories) source.light else light,
         color = if (SyncCategory.COLOR in categories) source.color else color,
         curves = if (SyncCategory.CURVES in categories) source.curves else curves,

@@ -266,7 +266,17 @@ object ImageDecoderUtil {
 
         val dir = File(context.filesDir, "originals").apply { mkdirs() }
         val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+        val queriedName = runCatching {
+            var display: String? = null
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) display = c.getString(0)
+            }
+            display
+        }.getOrNull() ?: uri.lastPathSegment
+        val rawExt = queriedName?.substringAfterLast('.', "")?.lowercase().orEmpty()
         val ext = when {
+            rawExt in setOf("dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef") -> rawExt
+            mime.contains("dng", ignoreCase = true) -> "dng"
             mime.contains("png", ignoreCase = true) -> "png"
             mime.contains("webp", ignoreCase = true) -> "webp"
             mime.contains("heif", ignoreCase = true) || mime.contains("heic", ignoreCase = true) -> "heic"

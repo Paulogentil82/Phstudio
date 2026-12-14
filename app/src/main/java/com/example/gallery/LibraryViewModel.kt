@@ -10,6 +10,7 @@ import com.example.core.AppContainer
 import com.example.domain.model.AdjustmentSettings
 import com.example.domain.model.Album
 import com.example.domain.model.ExportSettings
+import com.example.domain.model.LibraryFormatFilter
 import com.example.domain.model.LibrarySortOrder
 import com.example.domain.model.PhotoProject
 import com.example.domain.model.Preset
@@ -43,6 +44,7 @@ data class LibraryUiState(
     val presets: List<Preset> = emptyList(),
     val searchQuery: String = "",
     val favoritesOnly: Boolean = false,
+    val formatFilter: LibraryFormatFilter = LibraryFormatFilter.ALL,
     val sortOrder: LibrarySortOrder = LibrarySortOrder.MODIFIED_DESC,
     val selectedProjectIds: Set<String> = emptySet(),
     val isImporting: Boolean = false,
@@ -60,6 +62,7 @@ class LibraryViewModel(
 
     private val searchQuery = MutableStateFlow("")
     private val favoritesOnly = MutableStateFlow(false)
+    private val formatFilter = MutableStateFlow(LibraryFormatFilter.ALL)
     private val sortOrder = MutableStateFlow(LibrarySortOrder.MODIFIED_DESC)
     private val selectedIds = MutableStateFlow<Set<String>>(emptySet())
     private val isImporting = MutableStateFlow(false)
@@ -75,16 +78,38 @@ class LibraryViewModel(
         container.projectRepository.allProjects,
         container.projectRepository.allAlbums,
         container.presetRepository.allPresets,
-        combine(searchQuery, favoritesOnly, sortOrder, selectedIds, isImporting) { q, fav, sort, sel, imp ->
-            FilterParams(q, fav, sort, sel, imp)
+        combine(searchQuery, favoritesOnly, formatFilter, sortOrder, selectedIds) { q, fav, fmt, sort, sel ->
+            FilterParams(q, fav, fmt, sort, sel)
         },
-        combine(activeAlbumId, snackbarMessage, batchState) { alb, msg, batch ->
-            Triple(alb, msg, batch)
+        combine(activeAlbumId, snackbarMessage, batchState, isImporting) { alb, msg, batch, imp ->
+            ExtraParams(alb, msg, batch, imp)
         }
     ) { allProjects, albums, presets, filter, extra ->
         val filtered = allProjects
             .filter { proj ->
-                (!filter.favoritesOnly || proj.isFavorite) &&
+                val matchesFormat = when (filter.formatFilter) {
+                    LibraryFormatFilter.ALL -> true
+                    LibraryFormatFilter.RAW_DNG -> proj.original.isRaw ||
+                        proj.original.fileFormatLabel.equals("DNG", ignoreCase = true) ||
+                        proj.original.fileFormatLabel.equals("RAW", ignoreCase = true)
+                    LibraryFormatFilter.JPEG -> !proj.original.isRaw && (
+                        proj.original.fileFormatLabel.equals("JPEG", ignoreCase = true) ||
+                            proj.original.fileFormatLabel.equals("JPG", ignoreCase = true) ||
+                            proj.original.mimeType.contains("jpeg", ignoreCase = true)
+                        )
+                    LibraryFormatFilter.HEIC -> !proj.original.isRaw && (
+                        proj.original.fileFormatLabel.equals("HEIC", ignoreCase = true) ||
+                            proj.original.fileFormatLabel.equals("HEIF", ignoreCase = true) ||
+                            proj.original.mimeType.contains("heic", ignoreCase = true) ||
+                            proj.original.mimeType.contains("heif", ignoreCase = true)
+                        )
+                    LibraryFormatFilter.PNG -> !proj.original.isRaw && (
+                        proj.original.fileFormatLabel.equals("PNG", ignoreCase = true) ||
+                            proj.original.mimeType.contains("png", ignoreCase = true)
+                        )
+                }
+                matchesFormat &&
+                    (!filter.favoritesOnly || proj.isFavorite) &&
                     (filter.searchQuery.isBlank() ||
                         proj.original.displayName.contains(filter.searchQuery, ignoreCase = true))
             }
@@ -95,20 +120,21 @@ class LibraryViewModel(
                     LibrarySortOrder.NAME_ASC -> list.sortedBy { it.original.displayName.lowercase() }
                 }
             }
-        val activeAlbum = albums.find { it.id == extra.first }
+        val activeAlbum = albums.find { it.id == extra.activeAlbumId }
         LibraryUiState(
             projects = filtered,
             albums = albums,
             presets = presets,
             searchQuery = filter.searchQuery,
             favoritesOnly = filter.favoritesOnly,
+            formatFilter = filter.formatFilter,
             sortOrder = filter.sortOrder,
             selectedProjectIds = filter.selectedIds,
-            isImporting = filter.isImporting,
-            activeAlbumId = extra.first,
+            isImporting = extra.isImporting,
+            activeAlbumId = extra.activeAlbumId,
             activeAlbumName = activeAlbum?.name,
-            snackbarMessage = extra.second,
-            batchState = extra.third
+            snackbarMessage = extra.snackbarMessage,
+            batchState = extra.batchState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -126,6 +152,10 @@ class LibraryViewModel(
 
     fun setFavoritesOnly(onlyFavs: Boolean) {
         favoritesOnly.value = onlyFavs
+    }
+
+    fun setFormatFilter(filter: LibraryFormatFilter) {
+        formatFilter.value = filter
     }
 
     fun setSortOrder(order: LibrarySortOrder) {
@@ -375,8 +405,15 @@ class LibraryViewModel(
     private data class FilterParams(
         val searchQuery: String,
         val favoritesOnly: Boolean,
+        val formatFilter: LibraryFormatFilter,
         val sortOrder: LibrarySortOrder,
-        val selectedIds: Set<String>,
+        val selectedIds: Set<String>
+    )
+
+    private data class ExtraParams(
+        val activeAlbumId: String?,
+        val snackbarMessage: String?,
+        val batchState: BatchOperationState,
         val isImporting: Boolean
     )
 

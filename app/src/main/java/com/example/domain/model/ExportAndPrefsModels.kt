@@ -18,7 +18,8 @@ enum class ExportFormat(
     val extension: String,
     val isLossless: Boolean,
     val supportsExifPreservation: Boolean,
-    val metadataNotePt: String
+    val metadataNotePt: String,
+    val isHighBitDepth16: Boolean = false
 ) {
     JPEG(
         label = "JPEG",
@@ -26,15 +27,33 @@ enum class ExportFormat(
         extension = "jpg",
         isLossless = false,
         supportsExifPreservation = true,
-        metadataNotePt = "Suporta preservação de metadados EXIF e remoção seletiva de GPS."
+        metadataNotePt = "8 bits/canal • Suporta preservação de metadados EXIF e remoção seletiva de GPS."
     ),
     PNG(
-        label = "PNG (Sem perdas)",
+        label = "PNG 8-bit",
         mimeType = "image/png",
         extension = "png",
         isLossless = true,
         supportsExifPreservation = false,
-        metadataNotePt = "Exportação sem perdas em sRGB; metadados EXIF/GPS não são gravados neste formato."
+        metadataNotePt = "8 bits/canal sem perdas em sRGB; metadados EXIF/GPS não são gravados neste formato."
+    ),
+    PNG_16BIT(
+        label = "PNG 16-bit",
+        mimeType = "image/png",
+        extension = "png",
+        isLossless = true,
+        supportsExifPreservation = false,
+        metadataNotePt = "16 bits/canal reais (48-bit RGB sem perdas) direto do pipeline float 32-bit; ideal para RAW/DNG.",
+        isHighBitDepth16 = true
+    ),
+    TIFF_16BIT(
+        label = "TIFF 16-bit",
+        mimeType = "image/tiff",
+        extension = "tif",
+        isLossless = true,
+        supportsExifPreservation = false,
+        metadataNotePt = "16 bits/canal reais sem compressão (Baseline TIFF RGB); máximo volume de dados tonais para pós-produção.",
+        isHighBitDepth16 = true
     ),
     WEBP(
         label = "WebP",
@@ -42,7 +61,7 @@ enum class ExportFormat(
         extension = "webp",
         isLossless = false,
         supportsExifPreservation = false,
-        metadataNotePt = "Compressão eficiente com perdas; metadados EXIF/GPS não são gravados pelo codificador Android."
+        metadataNotePt = "8 bits/canal com compressão eficiente; metadados EXIF/GPS não são gravados pelo codificador Android."
     ),
     WEBP_LOSSLESS(
         label = "WebP Sem Perdas",
@@ -50,7 +69,7 @@ enum class ExportFormat(
         extension = "webp",
         isLossless = true,
         supportsExifPreservation = false,
-        metadataNotePt = "WebP sem perdas (API 30+); metadados EXIF/GPS não são gravados pelo codificador Android."
+        metadataNotePt = "8 bits/canal sem perdas (API 30+); metadados EXIF/GPS não são gravados pelo codificador Android."
     )
 }
 

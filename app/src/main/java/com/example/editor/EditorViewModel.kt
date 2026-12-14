@@ -46,6 +46,7 @@ import java.util.UUID
 
 enum class EditorToolCategory(val labelPt: String) {
     AUTO("Auto"),
+    RAW("RAW"),
     PRESETS("Predefinições"),
     LUTS("LUTs"),
     LIGHT("Luz"),
@@ -85,6 +86,11 @@ data class EditorUiState(
     val isHoldingOriginal: Boolean = false,
     val isFullScreen: Boolean = false,
     val isEyedropperActive: Boolean = false,
+    val isRawEyedropperActive: Boolean = false,
+    val isRawProject: Boolean = false,
+    val rawMetadata: com.example.raw.RawImageMetadata? = null,
+    val isShowingTemporaryEmbeddedPreview: Boolean = false,
+    val missingLutId: String? = null,
     val selectedTool: EditorToolCategory = EditorToolCategory.LIGHT,
     val history: EditHistory = EditHistory(),
     val versions: List<ProjectVersion> = emptyList(),
@@ -118,6 +124,15 @@ class EditorViewModel(
     private var fastSourceBitmap: Bitmap? = null
     private var highResSourceBitmap: Bitmap? = null
     private var presetSourceBitmap: Bitmap? = null
+
+    // Separate RAW sensor & developed float preview caches so Light/Color/HSL/LUT edits never re-demosaic
+    private var cachedRawFrame: com.example.raw.RawDecodedFrame? = null
+    private var cachedRawPreviewMaxEdge: Int = 1440
+    private var cachedDevelopedFastKey: com.example.raw.RawDevelopmentSettings? = null
+    private var cachedDevelopedFastFloat: com.example.raw.FloatRgbBuffer? = null
+    private var cachedDevelopedHqKey: com.example.raw.RawDevelopmentSettings? = null
+    private var cachedDevelopedHqFloat: com.example.raw.FloatRgbBuffer? = null
+
     private var renderJob: Job? = null
     private var thumbPersistJob: Job? = null
     private var exportJob: Job? = null
@@ -183,6 +198,101 @@ class EditorViewModel(
 
             val prefs = container.preferencesRepository.preferences.first()
             val uri = Uri.parse(project.original.uriString)
+            cachedRawPreviewMaxEdge = prefs.previewQuality.maxLongEdgePx
+
+            val restoredHistory = if (project.editHistory.entries.isNotEmpty()) {
+                project.editHistory
+            } else {
+                EditHistory(
+                    entries = listOf(EditHistoryEntry("Estado inicial", adjustments = project.adjustments)),
+                    currentIndex = 0
+                )
+            }
+
+            val initialMissingLut = resolveMissingLutId(project.adjustments)
+
+            if (project.original.isRaw) {
+                // Optional temporary embedded preview strictly while decoding real sensor data
+                val tempEmbedded = withContext(Dispatchers.IO) {
+                    com.example.raw.RawImageDecoder.extractEmbeddedThumbnailBitmapOnly(
+                        container.appContext,
+                        uri,
+                        maxLongEdge = 1080
+                    )
+                }
+                if (tempEmbedded != null) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            project = project,
+                            isRawProject = true,
+                            rawMetadata = project.original.rawMetadata,
+                            isShowingTemporaryEmbeddedPreview = true,
+                            originalBitmap = tempEmbedded,
+                            processedBitmap = tempEmbedded,
+                            adjustments = project.adjustments,
+                            history = restoredHistory,
+                            selectedTool = EditorToolCategory.RAW,
+                            missingLutId = initialMissingLut
+                        )
+                    }
+                }
+
+                val rawFrameResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.example.raw.RawImageDecoder.decodeFromUri(container.appContext, uri)
+                    }
+                }
+                val rawFrame = rawFrameResult.getOrNull()
+                if (rawFrame == null) {
+                    val err = rawFrameResult.exceptionOrNull()?.localizedMessage
+                        ?: "Não foi possível decodificar o arquivo RAW/DNG original."
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isShowingTemporaryEmbeddedPreview = false,
+                            errorMessage = err
+                        )
+                    }
+                    return@launch
+                }
+
+                cachedRawFrame = rawFrame
+                val neutralRawSettings = com.example.raw.RawDevelopmentSettings.fromMetadataDefaults(rawFrame.metadata)
+                val baselineFloat = com.example.raw.RawProcessingEngine.develop(
+                    frame = rawFrame,
+                    settings = neutralRawSettings,
+                    maxLongEdge = prefs.previewQuality.maxLongEdgePx
+                )
+                val baselineBmp = withContext(Dispatchers.Default) { baselineFloat.toDisplayBitmap8Bit() }
+                val fastBaseline = withContext(Dispatchers.Default) { scaleDownForMaxEdge(baselineBmp, 640) }
+                val thumbSrc = withContext(Dispatchers.Default) { scaleDownForMaxEdge(fastBaseline, 136) }
+
+                highResSourceBitmap = baselineBmp
+                fastSourceBitmap = fastBaseline
+                presetSourceBitmap = thumbSrc
+
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        project = project,
+                        isRawProject = true,
+                        rawMetadata = rawFrame.metadata,
+                        isShowingTemporaryEmbeddedPreview = false,
+                        adjustments = project.adjustments,
+                        originalBitmap = baselineBmp,
+                        gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
+                        isGpuPreviewActive = false,
+                        history = restoredHistory,
+                        selectedTool = EditorToolCategory.RAW,
+                        missingLutId = initialMissingLut,
+                        selectedMaskId = project.adjustments.masks.layers.firstOrNull()?.id
+                    )
+                }
+
+                triggerRender(project.adjustments, interactive = false)
+                return@launch
+            }
 
             val highRes = withContext(Dispatchers.IO) {
                 ImageDecoderUtil.decodeBitmap(container.appContext, uri, prefs.previewQuality.maxLongEdgePx)
@@ -208,23 +318,17 @@ class EditorViewModel(
             fastSourceBitmap = fast
             presetSourceBitmap = thumbSrc
 
-            val restoredHistory = if (project.editHistory.entries.isNotEmpty()) {
-                project.editHistory
-            } else {
-                EditHistory(
-                    entries = listOf(EditHistoryEntry("Estado inicial", adjustments = project.adjustments)),
-                    currentIndex = 0
-                )
-            }
-
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     project = project,
+                    isRawProject = false,
+                    rawMetadata = null,
                     adjustments = project.adjustments,
                     originalBitmap = highRes,
                     gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
                     history = restoredHistory,
+                    missingLutId = initialMissingLut,
                     selectedMaskId = project.adjustments.masks.layers.firstOrNull()?.id
                 )
             }
@@ -233,11 +337,18 @@ class EditorViewModel(
         }
     }
 
+    private fun resolveMissingLutId(settings: AdjustmentSettings): String? {
+        if (settings.lut.isNeutral()) return null
+        val id = settings.lut.lutId ?: return null
+        return if (container.lutEngine.isLutResolvable(id)) null else id
+    }
+
     fun selectTool(tool: EditorToolCategory) {
         _uiState.update {
             it.copy(
                 selectedTool = tool,
-                isEyedropperActive = if (tool != EditorToolCategory.COLOR) false else it.isEyedropperActive
+                isEyedropperActive = if (tool != EditorToolCategory.COLOR) false else it.isEyedropperActive,
+                isRawEyedropperActive = if (tool != EditorToolCategory.RAW) false else it.isRawEyedropperActive
             )
         }
         // Re-render when entering/leaving Crop (crop shows full uncropped canvas with crop handles)
@@ -320,11 +431,28 @@ class EditorViewModel(
     }
 
     fun resetAll() {
-        val neutral = AdjustmentSettings()
+        val rawMeta = _uiState.value.rawMetadata
+        val neutral = if (_uiState.value.isRawProject && rawMeta != null) {
+            AdjustmentSettings(
+                rawDevelopment = com.example.raw.RawDevelopmentSettings.fromMetadataDefaults(rawMeta)
+            )
+        } else {
+            AdjustmentSettings()
+        }
         _uiState.update { it.copy(basePresetAdjustments = null, selectedMaskId = null) }
         pushHistory("Restaurar original", neutral)
         triggerRender(neutral, interactive = false)
         persistStateAndScheduleThumbnail(neutral, _uiState.value.history)
+    }
+
+    fun resetRawDevelopment() {
+        val rawMeta = _uiState.value.rawMetadata
+        val defaults = if (rawMeta != null) {
+            com.example.raw.RawDevelopmentSettings.fromMetadataDefaults(rawMeta)
+        } else {
+            com.example.raw.RawDevelopmentSettings()
+        }
+        commitAdjustment("Restaurar revelação RAW") { it.copy(rawDevelopment = defaults) }
     }
 
     fun applyAutoTone() {
@@ -375,7 +503,50 @@ class EditorViewModel(
     }
 
     fun toggleEyedropper() {
-        _uiState.update { it.copy(isEyedropperActive = !it.isEyedropperActive) }
+        _uiState.update { it.copy(isEyedropperActive = !it.isEyedropperActive, isRawEyedropperActive = false) }
+    }
+
+    fun toggleRawEyedropper() {
+        _uiState.update { it.copy(isRawEyedropperActive = !it.isRawEyedropperActive, isEyedropperActive = false) }
+    }
+
+    fun sampleRawWhiteBalanceAt(normalizedX: Float, normalizedY: Float) {
+        val frame = cachedRawFrame ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            val multipliers = com.example.raw.RawProcessingEngine.sampleRawWhiteBalanceMultipliers(
+                frame = frame,
+                normalizedX = normalizedX,
+                normalizedY = normalizedY
+            )
+            val meta = frame.metadata
+            val (kelvin, tint) = com.example.raw.RawColorScience.estimateKelvinAndTintFromNeutral(
+                asShotNeutral = listOf(
+                    1f / multipliers[0].coerceAtLeast(1e-4f),
+                    1f / multipliers[1].coerceAtLeast(1e-4f),
+                    1f / multipliers[2].coerceAtLeast(1e-4f)
+                ),
+                colorMatrix1 = meta.colorMatrix1,
+                colorMatrix2 = meta.colorMatrix2,
+                illum1 = meta.calibrationIlluminant1,
+                illum2 = meta.calibrationIlluminant2
+            )
+            withContext(Dispatchers.Main) {
+                _uiState.update { it.copy(isRawEyedropperActive = false) }
+                commitAdjustment("Conta-gotas WB RAW") { adj ->
+                    adj.copy(
+                        rawDevelopment = adj.rawDevelopment.copy(
+                            whiteBalanceMode = com.example.raw.RawWhiteBalanceMode.CUSTOM,
+                            kelvin = kelvin,
+                            tint = tint,
+                            customWbR = multipliers[0],
+                            customWbG = multipliers[1],
+                            customWbB = multipliers[2]
+                        )
+                    )
+                }
+                postToast("Balanço de branco RAW ajustado (~$kelvin K).")
+            }
+        }
     }
 
     fun sampleWhiteBalanceAt(normalizedX: Float, normalizedY: Float) {
@@ -407,12 +578,32 @@ class EditorViewModel(
     }
 
     fun applyPreset(preset: Preset) {
-        val current = _uiState.value.adjustments
-        val base = current.applySelectedCategories(preset.adjustments, preset.includedCategories)
+        val state = _uiState.value
+        val current = state.adjustments
+        var base = current.applySelectedCategories(preset.adjustments, preset.includedCategories)
             .copy(
                 appliedPresetId = preset.id,
                 presetIntensity = 100f
             )
+
+        // When applying an XMP preset with absolute Kelvin Temperature to a RAW photo,
+        // route directly to RAW development WB and zero relative color temperature/tint to avoid double correction!
+        val xmpKelvin = preset.adjustments.xmpRawKelvin
+        if (state.isRawProject && xmpKelvin != null && SyncCategory.COLOR in preset.includedCategories) {
+            val xmpTint = preset.adjustments.xmpRawTint ?: base.rawDevelopment.tint
+            base = base.copy(
+                rawDevelopment = base.rawDevelopment.copy(
+                    whiteBalanceMode = com.example.raw.RawWhiteBalanceMode.CUSTOM,
+                    kelvin = xmpKelvin,
+                    tint = xmpTint,
+                    customWbR = null,
+                    customWbG = null,
+                    customWbB = null
+                ),
+                color = base.color.copy(temperature = 0f, tint = 0f)
+            )
+        }
+
         _uiState.update { it.copy(basePresetAdjustments = preset.adjustments) }
         pushHistory("Predefinição: ${preset.name}", base)
         triggerRender(base, interactive = false)
@@ -473,8 +664,33 @@ class EditorViewModel(
     }
 
     fun setLutInputColorProfile(profile: ColorProfile) {
-        commitAdjustment("Perfil LUT: ${profile.shortLabel}") {
+        commitAdjustment("Perfil Entrada LUT: ${profile.shortLabel}") {
             it.copy(lut = it.lut.copy(inputColorProfile = profile))
+        }
+    }
+
+    fun setLutOutputColorProfile(profile: ColorProfile?) {
+        val label = profile?.shortLabel ?: "Mesmo da entrada"
+        commitAdjustment("Perfil Saída LUT: $label") {
+            it.copy(lut = it.lut.copy(outputColorProfile = profile))
+        }
+    }
+
+    fun relinkMissingLut(uri: Uri, displayName: String) {
+        val missingId = _uiState.value.missingLutId ?: return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                container.appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                    container.lutRepository.relinkImportedLut(missingId, stream, displayName)
+                } ?: Result.failure(IllegalStateException("Não foi possível abrir o arquivo .cube."))
+            }
+            res.onSuccess { desc ->
+                _uiState.update { it.copy(missingLutId = null) }
+                triggerRender(_uiState.value.adjustments, interactive = false)
+                postToast("LUT \"${desc.name}\" revinculado com sucesso.")
+            }.onFailure { err ->
+                postToast(err.localizedMessage ?: "Falha ao revincular o arquivo .cube.")
+            }
         }
     }
 
@@ -938,8 +1154,75 @@ class EditorViewModel(
                 state.selectedMaskId
             } else null
 
+            val missingLut = resolveMissingLutId(settings)
+            if (state.missingLutId != missingLut) {
+                _uiState.update { it.copy(missingLutId = missingLut) }
+            }
+
+            // Genuine high-bit-depth RAW preview pipeline with separate RAW development cache
+            val rawFrame = cachedRawFrame
+            if (state.isRawProject && rawFrame != null) {
+                _uiState.update { it.copy(isGpuPreviewActive = false) }
+                if (interactive) {
+                    val fastRawSettings = settings.rawDevelopment.copy(
+                        demosaicMethod = com.example.raw.RawDemosaicMethod.BILINEAR_FAST
+                    )
+                    val fastDeveloped = if (cachedDevelopedFastKey == fastRawSettings && cachedDevelopedFastFloat != null) {
+                        cachedDevelopedFastFloat!!
+                    } else {
+                        com.example.raw.RawProcessingEngine.develop(
+                            frame = rawFrame,
+                            settings = fastRawSettings,
+                            maxLongEdge = 640
+                        ).also {
+                            cachedDevelopedFastKey = fastRawSettings
+                            cachedDevelopedFastFloat = it
+                        }
+                    }
+                    val fastProcessed = container.engine.processFloatBuffer(
+                        source = fastDeveloped,
+                        settings = settings,
+                        applyCropAndGeometry = applyCrop,
+                        overlayMaskId = overlayMaskId
+                    )
+                    val fastBmp = withContext(Dispatchers.Default) { fastProcessed.toDisplayBitmap8Bit() }
+                    _uiState.update { it.copy(processedBitmap = fastBmp, isRendering = true) }
+                    delay(180)
+                }
+
+                _uiState.update { it.copy(isRendering = true) }
+                val hqDeveloped = if (cachedDevelopedHqKey == settings.rawDevelopment && cachedDevelopedHqFloat != null) {
+                    cachedDevelopedHqFloat!!
+                } else {
+                    com.example.raw.RawProcessingEngine.develop(
+                        frame = rawFrame,
+                        settings = settings.rawDevelopment,
+                        maxLongEdge = cachedRawPreviewMaxEdge
+                    ).also {
+                        cachedDevelopedHqKey = settings.rawDevelopment
+                        cachedDevelopedHqFloat = it
+                    }
+                }
+                val hqProcessed = container.engine.processFloatBuffer(
+                    source = hqDeveloped,
+                    settings = settings,
+                    applyCropAndGeometry = applyCrop,
+                    overlayMaskId = overlayMaskId
+                )
+                val hqBmp = withContext(Dispatchers.Default) { hqProcessed.toDisplayBitmap8Bit() }
+                val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqBmp) }
+                _uiState.update {
+                    it.copy(
+                        processedBitmap = hqBmp,
+                        histogram = hist,
+                        isRendering = false
+                    )
+                }
+                return@launch
+            }
+
             val canUseGpu = state.gpuAccelerationEnabled &&
-                RuntimeShaderPreview.supportsFullSettingsOnGpu(settings) &&
+                RuntimeShaderPreview.supportsFullSettingsOnGpu(settings, isRaw = state.isRawProject) &&
                 !state.isSplitCompare &&
                 overlayMaskId == null &&
                 highResSourceBitmap != null

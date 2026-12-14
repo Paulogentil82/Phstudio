@@ -23,11 +23,16 @@ object RuntimeShaderPreview {
 
     /**
      * Returns true when the current [settings] can be rendered purely on GPU via RuntimeShader
-     * directly from the original bitmap without needing multi-pass CPU stages (curves, HSL,
-     * color grading, spatial effects, detail, masks, crop, or perspective).
+     * directly from the original bitmap without needing multi-pass CPU stages (RAW development,
+     * curves, HSL, color grading, LUT, spatial effects, detail, masks, crop, or perspective).
      */
-    fun supportsFullSettingsOnGpu(settings: AdjustmentSettings): Boolean =
-        isSupported() &&
+    fun supportsFullSettingsOnGpu(
+        settings: AdjustmentSettings,
+        isRaw: Boolean = false
+    ): Boolean =
+        !isRaw &&
+            isSupported() &&
+            settings.rawDevelopment.isNeutral() &&
             settings.curves.isNeutral() &&
             settings.hsl.isNeutral() &&
             settings.colorGrading.isNeutral() &&

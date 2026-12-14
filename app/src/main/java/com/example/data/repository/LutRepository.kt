@@ -11,6 +11,10 @@ import com.example.domain.model.LutCategory
 import com.example.domain.model.LutDescriptor
 import com.example.domain.model.LutType
 import com.example.domain.model.ParsedCubeLut
+import com.example.data.database.PhotoProjectDao
+import com.example.data.database.PresetDao
+import com.example.data.serialization.AdjustmentJsonSerializer
+import com.example.domain.model.LutDependencyUsage
 import com.example.lut.BuiltInLutsLibrary
 import com.example.lut.CubeLutParser
 import com.example.lut.LutProcessingEngine
@@ -205,6 +209,99 @@ class LutRepository(
         }
         lutDao.deleteImportedLut(id)
         lutEngine.evict(id)
+    }
+
+    /**
+     * Relinks a missing or deleted LUT by storing a validated `.cube` file under the exact
+     * existing [lutId], restoring every photo project and custom preset referencing that ID.
+     */
+    suspend fun relinkImportedLut(
+        lutId: String,
+        inputStream: InputStream,
+        displayName: String,
+        sourceSummary: String = "Revinculação .cube (SAF)"
+    ): Result<LutDescriptor> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(lutId.isNotBlank() && isSafeId(lutId)) { "Identificador de LUT inválido para revinculação." }
+            val rawBytes = readBoundedBytes(inputStream, CubeLutParser.MAX_FILE_BYTES.toInt())
+            if (rawBytes.isEmpty()) error("O arquivo .cube selecionado está vazio.")
+
+            val parsed = CubeLutParser.parse(
+                inputStream = java.io.ByteArrayInputStream(rawBytes),
+                fallbackName = displayName,
+                knownByteSize = rawBytes.size.toLong()
+            ).getOrThrow()
+
+            val targetFile = File(lutStorageDir, "$lutId.cube")
+            targetFile.writeBytes(rawBytes)
+            val sha256 = sha256Hex(rawBytes)
+
+            val existing = lutDao.getImportedLutById(lutId)
+            val entity = ImportedLutEntity(
+                id = lutId,
+                name = parsed.title.ifBlank { displayName.removeSuffix(".cube") },
+                categoryName = existing?.categoryName ?: LutCategory.CUSTOM.name,
+                customCategoryName = existing?.customCategoryName,
+                description = buildString {
+                    append(parsed.type.labelPt)
+                    if (parsed.size1D > 0) append(" • 1D ${parsed.size1D}")
+                    if (parsed.size3D > 0) append(" • 3D ${parsed.size3D}³")
+                    append(" • Perfil: ${parsed.inferredProfile.shortLabel}")
+                },
+                lutType = parsed.type.name,
+                size1D = parsed.size1D,
+                size3D = parsed.size3D,
+                domainMinJson = parsed.domainMin.joinToString(","),
+                domainMaxJson = parsed.domainMax.joinToString(","),
+                inputColorProfile = parsed.inferredProfile.name,
+                filePath = targetFile.absolutePath,
+                sha256 = sha256,
+                isFavorite = existing?.isFavorite ?: false,
+                warningsText = parsed.warnings.joinToString("\n"),
+                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+            )
+            lutDao.upsertImportedLut(entity)
+            lutEngine.evict(lutId)
+            lutEngine.putCachedLut(lutId, parsed)
+
+            importHistoryDao.insertRecord(
+                ImportHistoryEntity(
+                    id = "imp_${UUID.randomUUID()}",
+                    itemType = "LUT",
+                    itemName = entity.name,
+                    sourceSummary = sourceSummary,
+                    status = "REVINCULADO",
+                    details = "LUT revinculado ao ID existente ($lutId).",
+                    importedAt = System.currentTimeMillis()
+                )
+            )
+            entity.toDescriptor()
+        }
+    }
+
+    /**
+     * Audits all photo projects and custom presets that reference [lutId] so the UI can warn the
+     * user explicitly before deleting a LUT that active edits depend on.
+     */
+    suspend fun findLutDependents(
+        lutId: String,
+        projectDao: PhotoProjectDao,
+        presetDao: PresetDao,
+        serializer: AdjustmentJsonSerializer
+    ): LutDependencyUsage = withContext(Dispatchers.IO) {
+        val affectedProjects = projectDao.getAllProjectsOnce().mapNotNull { entity ->
+            val adj = serializer.deserializeAdjustments(entity.adjustmentsJson)
+            if (adj.lut.lutId == lutId) entity.displayName else null
+        }
+        val affectedPresets = presetDao.getAllCustomPresetsOnce().mapNotNull { entity ->
+            val preset = serializer.deserializePreset(entity.presetJson)
+            if (preset?.adjustments?.lut?.lutId == lutId) entity.name else null
+        }
+        LutDependencyUsage(
+            lutId = lutId,
+            referencingProjectNames = affectedProjects,
+            referencingPresetNames = affectedPresets
+        )
     }
 
     suspend fun deleteImportedLuts(ids: List<String>) = withContext(Dispatchers.IO) {

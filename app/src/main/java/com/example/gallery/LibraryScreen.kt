@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
@@ -85,6 +88,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.domain.model.LibraryFormatFilter
 import com.example.domain.model.LibrarySortOrder
 import com.example.domain.model.PhotoProject
 import com.example.ui.theme.NumericReadoutStyle
@@ -110,6 +114,17 @@ fun LibraryScreen(
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importPhotos(uris) { singleId ->
+                onOpenEditor(singleId)
+            }
+        }
+    }
+
+    // Zero-permission SAF picker for RAW/DNG files (Google Play compliant)
+    val rawDocumentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.importPhotos(uris) { singleId ->
@@ -278,6 +293,16 @@ fun LibraryScreen(
                         Icon(Icons.Default.CameraAlt, contentDescription = stringResource(R.string.library_capture_photo))
                     }
                     IconButton(
+                        onClick = { rawDocumentPicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.testTag("library_import_raw_button")
+                    ) {
+                        Icon(
+                            Icons.Default.FileOpen,
+                            contentDescription = stringResource(R.string.library_import_raw),
+                            tint = Color(0xFFF59E0B)
+                        )
+                    }
+                    IconButton(
                         onClick = {
                             multiPhotoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -319,11 +344,11 @@ fun LibraryScreen(
             )
         }
 
-        // Compact filter bar
+        // Compact filter bar: favorites + count
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -352,6 +377,22 @@ fun LibraryScreen(
                 style = NumericReadoutStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        // Format filter chips (Todas, RAW/DNG, JPEG, HEIC, PNG)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.testTag("library_format_filter_row")
+        ) {
+            lazyItems(LibraryFormatFilter.entries) { fmt ->
+                FilterChip(
+                    selected = uiState.formatFilter == fmt,
+                    onClick = { viewModel.setFormatFilter(fmt) },
+                    label = { Text(fmt.labelPt, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("filter_format_${fmt.name.lowercase()}")
+                )
+            }
         }
 
         if (uiState.isImporting) {
@@ -404,6 +445,7 @@ fun LibraryScreen(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
                 },
+                onImportRawClick = { rawDocumentPicker.launch(arrayOf("*/*")) },
                 onCameraClick = { launchCamera() }
             )
         } else {
@@ -551,21 +593,46 @@ fun PhotoGridCell(
                 )
         )
 
-        // Edited indicator badge
-        if (hasEdits) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-            ) {
-                Icon(
-                    Icons.Default.Tune,
-                    contentDescription = "Editada",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(12.dp)
-                )
+        // Top-start RAW/DNG + Edited indicator badges
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (project.original.isRaw) {
+                val badgeLabel = buildString {
+                    append(project.original.rawMetadata?.format?.badgeText ?: project.original.fileFormatLabel)
+                    project.original.rawMetadata?.bitDepth?.let { bits ->
+                        append(" ${bits}b")
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xD9F59E0B), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.Black
+                    )
+                }
+            }
+            if (hasEdits) {
+                Box(
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Tune,
+                        contentDescription = "Editada",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
             }
         }
 
@@ -623,6 +690,7 @@ fun PhotoGridCell(
 @Composable
 private fun EmptyLibraryState(
     onImportClick: () -> Unit,
+    onImportRawClick: () -> Unit,
     onCameraClick: () -> Unit
 ) {
     Box(
@@ -679,6 +747,14 @@ private fun EmptyLibraryState(
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.library_capture_photo))
                 }
+            }
+            OutlinedButton(
+                onClick = onImportRawClick,
+                modifier = Modifier.testTag("empty_import_raw_button")
+            ) {
+                Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.library_import_raw))
             }
         }
     }

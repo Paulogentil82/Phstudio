@@ -20,7 +20,10 @@ data class PhotoProjectEntity(
     val modifiedAt: Long,
     val thumbnailPath: String?,
     val historyJson: String = "",
-    val historyIndex: Int = -1
+    val historyIndex: Int = -1,
+    val isRaw: Boolean = false,
+    val rawMetadataJson: String? = null,
+    val fileFormatLabel: String = "JPEG"
 )
 
 @Entity(tableName = "albums")

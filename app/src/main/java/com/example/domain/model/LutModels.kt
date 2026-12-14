@@ -26,13 +26,53 @@ enum class LutType(val labelPt: String) {
     COMBINED_1D_3D("1D + 3D LUT")
 }
 
+/**
+ * Thrown when an explicit export or strict rendering operation requires a LUT that is no longer
+ * available on disk (e.g. deleted or missing `.cube` file). PH Studio never silently drops a
+ * missing LUT during final export.
+ */
+class MissingLutDependencyException(
+    val missingLutId: String,
+    message: String = "O LUT referenciado ($missingLutId) não foi encontrado no dispositivo. Revincule o arquivo .cube ou remova o LUT antes de exportar."
+) : IllegalStateException(message)
+
+/**
+ * Describes projects and custom presets currently referencing a given LUT ID.
+ */
+data class LutDependencyUsage(
+    val lutId: String,
+    val referencingProjectNames: List<String> = emptyList(),
+    val referencingPresetNames: List<String> = emptyList()
+) {
+    val totalReferences: Int get() = referencingProjectNames.size + referencingPresetNames.size
+    val isInUse: Boolean get() = totalReferences > 0
+}
+
 @JsonClass(generateAdapter = true)
 data class LutSettings(
     val lutId: String? = null,
     val intensity: Float = 100f, // 0..100%
     val interpolation: LutInterpolationMode = LutInterpolationMode.TETRAHEDRAL,
-    val inputColorProfile: ColorProfile = ColorProfile.SRGB
+    val inputColorProfile: ColorProfile = ColorProfile.SRGB,
+    /**
+     * Independent LUT output color profile (introduced in PH Studio 1.3).
+     * Null defaults to [inputColorProfile] for full backward compatibility with v1.2 projects/presets.
+     */
+    val outputColorProfile: ColorProfile? = null,
+    /** Optional explicit transfer function override for LUT input encoding. */
+    val inputTransferFunction: TransferFunction? = null,
+    /** Optional explicit transfer function override for LUT output encoding. */
+    val outputTransferFunction: TransferFunction? = null
 ) {
+    val effectiveOutputColorProfile: ColorProfile
+        get() = outputColorProfile ?: inputColorProfile
+
+    val effectiveInputTransferFunction: TransferFunction
+        get() = inputTransferFunction ?: inputColorProfile.defaultTransferFunction
+
+    val effectiveOutputTransferFunction: TransferFunction
+        get() = outputTransferFunction ?: effectiveOutputColorProfile.defaultTransferFunction
+
     fun isNeutral(): Boolean = lutId.isNullOrBlank() || intensity <= 0.01f
 
     fun scaled(factor: Float): LutSettings = if (lutId.isNullOrBlank()) {
@@ -54,6 +94,7 @@ data class LutDescriptor(
     val domainMin: List<Float> = listOf(0f, 0f, 0f),
     val domainMax: List<Float> = listOf(1f, 1f, 1f),
     val inputColorProfile: ColorProfile = ColorProfile.SRGB,
+    val outputColorProfile: ColorProfile = inputColorProfile,
     val filePath: String? = null,
     val sha256: String? = null,
     val isBuiltIn: Boolean = false,

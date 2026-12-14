@@ -3,6 +3,7 @@ package com.example.domain.model
 import com.squareup.moshi.JsonClass
 
 enum class SyncCategory(val labelPt: String) {
+    RAW_DEVELOPMENT("Revelação RAW"),
     LIGHT("Luz"),
     COLOR("Cor"),
     CURVES("Curvas"),
@@ -14,6 +15,14 @@ enum class SyncCategory(val labelPt: String) {
     CROP_GEOMETRY("Corte e Geometria")
 }
 
+enum class LibraryFormatFilter(val labelPt: String) {
+    ALL("Todas"),
+    RAW_DNG("RAW / DNG"),
+    JPEG("JPEG"),
+    HEIC("HEIC"),
+    PNG("PNG")
+}
+
 @JsonClass(generateAdapter = true)
 data class OriginalImageReference(
     val uriString: String,
@@ -21,7 +30,10 @@ data class OriginalImageReference(
     val mimeType: String = "image/jpeg",
     val width: Int = 0,
     val height: Int = 0,
-    val fileSizeBytes: Long = 0L
+    val fileSizeBytes: Long = 0L,
+    val isRaw: Boolean = false,
+    val rawMetadata: com.example.raw.RawImageMetadata? = null,
+    val fileFormatLabel: String = "JPEG"
 )
 
 data class PhotoProject(

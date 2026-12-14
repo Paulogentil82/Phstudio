@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoriteBuiltInLutEntity::class,
         ImportHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class PhStudioDatabase : RoomDatabase() {
@@ -106,6 +106,25 @@ abstract class PhStudioDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration from schema v3 -> v4 adding RAW/DNG photo flags, serialized
+         * sensor/EXIF metadata, and format labels while preserving all existing projects, albums,
+         * editing history, presets, and LUTs.
+         */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE photo_projects ADD COLUMN isRaw INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE photo_projects ADD COLUMN rawMetadataJson TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE photo_projects ADD COLUMN fileFormatLabel TEXT NOT NULL DEFAULT 'JPEG'"
+                )
+            }
+        }
+
         @Volatile
         private var instance: PhStudioDatabase? = null
 
@@ -116,7 +135,7 @@ abstract class PhStudioDatabase : RoomDatabase() {
                     PhStudioDatabase::class.java,
                     "ph_studio_database.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }
