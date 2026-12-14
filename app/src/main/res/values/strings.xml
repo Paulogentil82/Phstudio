@@ -344,6 +344,36 @@
     <string name="geo_grid_opacity">Opacidade da grade</string>
     <string name="settings_optics_section">Óptica e Perfis de Lente</string>
 
+    <!-- PH Studio 1.7: HDR, Ultra HDR, Wide-Gamut Color Management & Exposure Merge -->
+    <string name="tool_hdr">HDR</string>
+    <string name="hdr_enable">Ativar edição HDR</string>
+    <string name="hdr_mode_sdr">SDR</string>
+    <string name="hdr_mode_hdr">HDR</string>
+    <string name="hdr_mode_to_sdr">HDR → SDR</string>
+    <string name="hdr_exposure">Exposição HDR</string>
+    <string name="hdr_highlights">Realces HDR</string>
+    <string name="hdr_highlight_intensity">Intensidade dos realces</string>
+    <string name="hdr_sdr_white">Branco SDR</string>
+    <string name="hdr_tone_compression">Compressão tonal</string>
+    <string name="hdr_highlight_recovery">Recuperação de realces</string>
+    <string name="hdr_sdr_balance">Equilíbrio HDR/SDR</string>
+    <string name="hdr_max_luminance">Limite de luminosidade</string>
+    <string name="hdr_local_contrast">Contraste local</string>
+    <string name="hdr_color_preservation">Preservação de cores</string>
+    <string name="hdr_clip_protection">Proteção contra clipping</string>
+    <string name="hdr_preview_sdr">Visualizar em SDR</string>
+    <string name="hdr_clipping_warning">Aviso de clipping</string>
+    <string name="hdr_gamut_warning">Aviso fora de gamut</string>
+    <string name="hdr_soft_proofing">Prova de cores</string>
+    <string name="hdr_export_ultrahdr">Exportar Ultra HDR</string>
+    <string name="hdr_merge_title">Mesclar HDR</string>
+    <string name="hdr_merge_select">Selecionar fotos</string>
+    <string name="hdr_merge_align">Alinhamento automático</string>
+    <string name="hdr_merge_deghost">Remoção de fantasmas</string>
+    <string name="hdr_display_active">HDR ativo</string>
+    <string name="hdr_display_sdr_preview">Prévia SDR</string>
+    <string name="hdr_display_unavailable">HDR indisponível neste dispositivo</string>
+
     <!-- Errors & Messages -->
     <string name="error_image_load">Não foi possível carregar a imagem. Verifique se o arquivo original ainda existe ou se o formato é suportado.</string>
     <string name="error_permission_camera">Permissão de câmera necessária para capturar fotografias.</string>

@@ -163,8 +163,17 @@ fun ExportBottomSheet(
                     items(ExportFormat.entries) { fmt ->
                         FilterChip(
                             selected = settings.format == fmt,
-                            onClick = { settings = settings.copy(format = fmt) },
-                            label = { Text(fmt.label) }
+                            onClick = {
+                                val allowed = fmt.supportedOutputColorSpaces()
+                                val nextSpace = if (settings.outputColorSpace in allowed) {
+                                    settings.outputColorSpace
+                                } else {
+                                    allowed.first()
+                                }
+                                settings = settings.copy(format = fmt, outputColorSpace = nextSpace)
+                            },
+                            label = { Text(fmt.label) },
+                            modifier = Modifier.testTag("export_format_${fmt.name.lowercase()}")
                         )
                     }
                 }
@@ -173,6 +182,53 @@ fun ExportBottomSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            // Output Color Profile & ICC Embedding (strictly filtered to spaces supported by the chosen format)
+            val supportedSpaces = remember(settings.format) { settings.format.supportedOutputColorSpaces() }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Perfil de cor de saída", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(supportedSpaces) { space ->
+                        FilterChip(
+                            selected = settings.outputColorSpace == space,
+                            onClick = { settings = settings.copy(outputColorSpace = space) },
+                            label = { Text(space.labelPt, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("export_space_${space.name.lowercase()}")
+                        )
+                    }
+                }
+                if (settings.format == ExportFormat.JPEG ||
+                    settings.format == ExportFormat.ULTRA_HDR_JPEG ||
+                    settings.format.isHighBitDepth16
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Incorporar perfil ICC", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = settings.embedIccProfile,
+                            onCheckedChange = { settings = settings.copy(embedIccProfile = it) },
+                            modifier = Modifier.testTag("export_embed_icc_switch")
+                        )
+                    }
+                }
+                if (settings.outputColorSpace != com.example.domain.model.HdrColorSpace.SRGB ||
+                    settings.format == ExportFormat.ULTRA_HDR_JPEG
+                ) {
+                    Text("Intenção de mapeamento de gamut", style = MaterialTheme.typography.labelSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(com.example.domain.model.GamutMappingIntent.entries) { intent ->
+                            FilterChip(
+                                selected = settings.gamutMappingIntent == intent,
+                                onClick = { settings = settings.copy(gamutMappingIntent = intent) },
+                                label = { Text(intent.labelPt, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
             }
 
             // Quality
@@ -304,8 +360,13 @@ fun ExportBottomSheet(
             }
 
             exportState.lastResult?.let { res ->
+                val extra = buildString {
+                    append(" • ${res.outputColorSpaceLabel}")
+                    if (res.isUltraHdrVerified) append(" • Ultra HDR verificado")
+                    if (res.iccProfileEmbedded) append(" • ICC")
+                }
                 Text(
-                    text = "Concluído: ${res.displayName} (${res.width}×${res.height} px • ${res.bitDepthPerChannel}-bit/canal)",
+                    text = "Concluído: ${res.displayName} (${res.width}×${res.height} px • ${res.bitDepthPerChannel}-bit/canal$extra)",
                     style = NumericReadoutStyle,
                     color = MaterialTheme.colorScheme.primary
                 )

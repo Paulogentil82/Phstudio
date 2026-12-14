@@ -4,6 +4,27 @@ All notable versions of **PH Studio** (`com.aistudio.phstudio.kxrvmq`) are docum
 
 ---
 
+## [1.7] (versionCode 8) — Professional HDR, Ultra HDR, Wide-Gamut Color Management & Exposure Merging
+
+### Added
+- **Wide-Gamut Color Science & ICC v2/v4 Engine (`com.example.hdr.*`)**:
+  - Double-precision CIE xy RGB↔XYZ primaries and Bradford D65↔D50 chromatic adaptation (`ColorManagementEngine`) supporting sRGB, Linear sRGB, Extended sRGB, Display P3, Adobe RGB (1998), ProPhoto RGB, Rec.709, Rec.2020, SMPTE ST 2084 PQ (10,000 nits / 203 nits BT.2408 diffuse white), and ITU-R BT.2100 HLG, plus CIE Lab and full CIEDE2000 ($\Delta E_{00}$) evaluation.
+  - Security-hardened ICC v2/v4 Matrix/TRC parser & v2.4.0 profile generator (`IccProfileManager`) with strict bounds checks (<= 2 MB, `acsp` signature, <= 128 tags, explicit rejection of CLUT/CMYK/corrupt profiles via `UnsupportedIccProfileException`) and JPEG APP2 `ICC_PROFILE\0`, PNG-16 RFC 2083 `iCCP`, and TIFF-16 tag `34675` embedding.
+  - Four real gamut mapping intents (`GamutMappingEngine`: Relative Colorimetric, Perceptual Compression, Luminance-Preserving Chroma, Hue-Preserving Gamut) and honest display-space **Prova de cores (Soft Proofing)** (`SoftProofingEngine`) with out-of-gamut pixel percentage & overlay.
+- **Unbounded 32-bit Float HDR, Ultra HDR Gain Maps & Monotonic Tone Mapping**:
+  - Scene-referred 32-bit float planar HDR buffer (`HdrImageBuffer`) preserving values `> 1.0f` without premature SDR clipping across exposure, highlight recovery, RAW/DNG headroom (`RawProcessingEngine` `preserveExtendedHdrHeadroom`), LUT HDR policies, and single-pass unclamped optical/geometry warps (`OpticalCorrectionEngine` `allowExtendedRange = true`).
+  - Genuine Android Ultra HDR v1.0 / ISO 21496-1 codec (`UltraHdrCodec` + `GainMapProcessor`): strict binary inspection (never trusting file extensions), synchronized EXIF-orientation primary+gain-map decoding, 1-ch & 3-ch bilinear gain-map reconstruction, fresh pixel-aligned gain-map regeneration after edits/crops/rotations, EXIF-preserving Ultra HDR JPEG packaging with XMP `Container:Directory` + `hdrgm:` + APP2 `MPF\0`, and post-export structural verification.
+  - Five strictly monotonic tone mapping operators (`HdrToneMappingEngine`: BT.2390 EETF, ACES Filmic, Hable Uncharted, Extended Reinhard, and edge-aware Local Adaptive).
+  - Extended 192-bin HDR histogram (`HdrHistogramProcessor` + `HdrHistogramOverlay`) showing SDR + extended HDR (+0..+4 EV) regions, SDR white reference divider, and out-of-gamut percentage.
+  - Real Android display HDR capability detection (`HdrDisplayCapabilities`) with dynamic `window.colorMode` (`COLOR_MODE_HDR` / `COLOR_MODE_DEFAULT` restoration) and truthful hardware status reporting (`HDR ativo`, `Prévia SDR`, `HDR indisponível neste dispositivo`).
+- **Guided Scene-Linear HDR Exposure Merging ("Mesclar HDR")**:
+  - `HdrExposureMergeEngine` + `HdrMergeDialog`: EXIF EV extraction (`computeAbsoluteEv`), scene-similarity NCC & EV-spread validation, multiscale coarse-to-fine alignment, reference-frame motion detection & deghosting, hat-weighted 32-bit float radiance reconstruction, and atomic `.phhdr` persistence (`HdrAssetStore`) with orphan-safe cleanup.
+- **v1.6 Audit Fixes**:
+  - Transparent lens profile provenance audit (`docs/LENS_PROFILE_PROVENANCE_AUDIT.md`, `isApproximateCalibration = true` on reference profiles).
+  - Eliminated full-frame bitmap `IntArray` allocation in `OpticalCorrectionEngine` and full-frame scratch arrays in `RawProcessingEngine.applyLinearRawNoiseReduction` via bounded strip/tile processing.
+
+---
+
 ## [1.6] (versionCode 7) — Professional Lens Correction, Optical Profiles, Advanced Geometry & App Optimization
 
 ### Added

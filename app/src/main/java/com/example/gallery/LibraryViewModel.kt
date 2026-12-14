@@ -69,8 +69,11 @@ class LibraryViewModel(
     private val activeAlbumId = MutableStateFlow<String?>(null)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val batchState = MutableStateFlow(BatchOperationState())
+    private val _hdrMergeState = MutableStateFlow(HdrMergeUiState())
+    val hdrMergeState: StateFlow<HdrMergeUiState> = _hdrMergeState.asStateFlow()
 
     private var batchJob: Job? = null
+    private var hdrMergeJob: Job? = null
 
     val copiedAdjustments: StateFlow<AdjustmentSettings?> = container.copiedAdjustments
 
@@ -92,6 +95,9 @@ class LibraryViewModel(
                     LibraryFormatFilter.RAW_DNG -> proj.original.isRaw ||
                         proj.original.fileFormatLabel.equals("DNG", ignoreCase = true) ||
                         proj.original.fileFormatLabel.equals("RAW", ignoreCase = true)
+                    LibraryFormatFilter.ULTRA_HDR -> proj.original.hdrMetadata?.isUltraHdr == true ||
+                        proj.original.hdrMetadata?.sourceKind == com.example.domain.model.HdrSourceKind.HDR_MERGED_RADIANCE ||
+                        !proj.adjustments.hdr.hdrAssetId.isNullOrBlank()
                     LibraryFormatFilter.JPEG -> !proj.original.isRaw && (
                         proj.original.fileFormatLabel.equals("JPEG", ignoreCase = true) ||
                             proj.original.fileFormatLabel.equals("JPG", ignoreCase = true) ||
@@ -400,6 +406,144 @@ class LibraryViewModel(
 
     fun dismissBatchStatus() {
         batchState.value = BatchOperationState()
+    }
+
+    // =========================================================================
+    // PH Studio 1.7: Guided HDR Exposure Merging ("Mesclar HDR")
+    // =========================================================================
+
+    fun resetHdrMerge() {
+        hdrMergeJob?.cancel()
+        _hdrMergeState.value = HdrMergeUiState()
+    }
+
+    fun selectHdrMergeUris(uris: List<Uri>) {
+        val limited = uris.take(5)
+        _hdrMergeState.update {
+            it.copy(
+                selectedUris = limited,
+                inspectedSources = emptyList(),
+                mergeResult = null,
+                errorMessage = null,
+                isInspecting = limited.isNotEmpty()
+            )
+        }
+        if (limited.isEmpty()) return
+        viewModelScope.launch {
+            val inspected = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                limited.mapIndexed { idx, uri ->
+                    com.example.hdr.HdrExposureMergeEngine.inspectBracketMetadata(
+                        context = container.appContext,
+                        uri = uri,
+                        displayName = "Exposição ${idx + 1}"
+                    )
+                }
+            }
+            val err = if (limited.size < 2) {
+                "Selecione entre 2 e 5 fotografias da mesma cena em exposições diferentes."
+            } else null
+            _hdrMergeState.update {
+                it.copy(
+                    inspectedSources = inspected,
+                    isInspecting = false,
+                    errorMessage = err
+                )
+            }
+        }
+    }
+
+    fun updateHdrMergeSettings(settings: com.example.domain.model.HdrExposureMergeSettings) {
+        _hdrMergeState.update { it.copy(settings = settings, mergeResult = null, errorMessage = null) }
+    }
+
+    fun updateHdrMergeProjectName(name: String) {
+        _hdrMergeState.update { it.copy(projectName = name) }
+    }
+
+    fun runHdrMerge() {
+        val cur = _hdrMergeState.value
+        if (cur.inspectedSources.size < 2) {
+            _hdrMergeState.update { it.copy(errorMessage = "Selecione pelo menos 2 fotografias.") }
+            return
+        }
+        hdrMergeJob?.cancel()
+        hdrMergeJob = viewModelScope.launch {
+            _hdrMergeState.update {
+                it.copy(
+                    isMerging = true,
+                    progress = 0.05f,
+                    statusText = "Alinhando imagens…",
+                    errorMessage = null,
+                    mergeResult = null
+                )
+            }
+            try {
+                val result = com.example.hdr.HdrExposureMergeEngine.mergeFromUris(
+                    context = container.appContext,
+                    sources = cur.inspectedSources,
+                    settings = cur.settings,
+                    maxLongEdge = 1600,
+                    onStageProgress = { label, frac ->
+                        _hdrMergeState.update { it.copy(progress = frac, statusText = label) }
+                    }
+                )
+                val updatedSources = cur.inspectedSources.mapIndexed { idx, src ->
+                    val diag = result.brackets.find { it.sourceIndex == idx }
+                    if (diag != null) src.copy(relativeEv = diag.relativeEv) else src
+                }
+                _hdrMergeState.update {
+                    it.copy(
+                        isMerging = false,
+                        progress = 1f,
+                        statusText = "Mesclagem concluída",
+                        mergeResult = result,
+                        inspectedSources = updatedSources
+                    )
+                }
+            } catch (_: CancellationException) {
+                _hdrMergeState.update {
+                    it.copy(
+                        isMerging = false,
+                        progress = 0f,
+                        statusText = "",
+                        errorMessage = "Mesclagem HDR cancelada."
+                    )
+                }
+            } catch (t: Throwable) {
+                _hdrMergeState.update {
+                    it.copy(
+                        isMerging = false,
+                        progress = 0f,
+                        statusText = "",
+                        errorMessage = t.localizedMessage ?: "Não foi possível mesclar as exposições selecionadas."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelHdrMerge() {
+        hdrMergeJob?.cancel()
+    }
+
+    fun saveHdrMergeProject(onCreated: (String) -> Unit) {
+        val cur = _hdrMergeState.value
+        val result = cur.mergeResult ?: return
+        viewModelScope.launch {
+            try {
+                val created = container.projectRepository.createProjectFromHdrMerge(
+                    displayName = cur.projectName.trim().ifEmpty { "Mesclagem HDR" },
+                    mergeResult = result
+                )
+                _hdrMergeState.value = HdrMergeUiState()
+                snackbarMessage.value = "Projeto HDR \"${created.original.displayName}\" salvo."
+                onCreated(created.id)
+            } catch (t: Throwable) {
+                _hdrMergeState.update {
+                    it.copy(errorMessage = "Erro ao salvar projeto HDR: ${t.localizedMessage ?: "falha de armazenamento"}")
+                }
+            }
+        }
     }
 
     private data class FilterParams(

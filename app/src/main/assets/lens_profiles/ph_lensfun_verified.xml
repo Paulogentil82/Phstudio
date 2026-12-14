@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  PH Studio 1.6 Built-In Open-Source Lens Profile Database
+  PH Studio Built-In Reference Lens Profile Database (Audited in PH Studio 1.7)
   Schema: Lensfun XML v2 compatible (poly3, poly5, ptlens distortion; linear/poly3 TCA; pa vignetting)
-  Source ecosystem: Lensfun (https://github.com/lensfun/lensfun)
   License: CC-BY-SA-3.0 (https://creativecommons.org/licenses/by-sa/3.0/)
-  Notes:
-    - Contains verified interchangeable-lens reference profiles across Canon EF/RF, Nikon F/Z,
-      Sony E, Fujifilm X, Sigma, and Tamron mounts.
+  Provenance & Audit Status:
+    - Built-in interchangeable-lens entries are PH Studio reference calibration profiles formatted
+      in the Lensfun XML v2 schema (isApproximateCalibration = true). They are NOT pinned to a
+      verified upstream lensfun/lensfun Git commit SHA and should be treated as approximate starting
+      points that users can refine or replace by importing verified upstream Lensfun XML files.
     - Smartphone cameras (e.g., Samsung Galaxy S25/S24, Pixel, iPhone) are intentionally NOT given
       fabricated distortion coefficients; smartphone JPEGs/HEICs are guarded by double-correction
-      detection and users may apply manual correction or import verified camera-specific profiles.
+      detection and users may apply manual correction or import camera-specific profiles.
+  See docs/LENS_PROFILE_PROVENANCE_AUDIT.md for the full per-profile provenance audit.
 -->
 <lensdatabase version="2">
     <!-- Cameras -->

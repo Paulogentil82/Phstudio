@@ -45,19 +45,26 @@ data class ExportResult(
     val height: Int,
     val format: ExportFormat,
     val exifPreserved: Boolean,
-    val bitDepthPerChannel: Int = if (format.isHighBitDepth16) 16 else 8
+    val bitDepthPerChannel: Int = if (format.isHighBitDepth16) 16 else 8,
+    val isUltraHdrVerified: Boolean = false,
+    val outputColorSpaceLabel: String = "sRGB",
+    val iccProfileEmbedded: Boolean = false
 )
 
 class ImageExporter(
     private val context: Context,
-    private val engine: ImageProcessingEngine
+    private val engine: ImageProcessingEngine,
+    private val hdrAssetStore: com.example.hdr.HdrAssetStore? = null
 ) {
 
     private class RenderedExportPayload(
         val floatBuffer: FloatRgbBuffer?,
         val bitmap: Bitmap?,
         val width: Int,
-        val height: Int
+        val height: Int,
+        val regeneratedGainMap: com.example.hdr.DecodedGainMap? = null,
+        val outputColorSpace: com.example.domain.model.HdrColorSpace = com.example.domain.model.HdrColorSpace.SRGB,
+        val iccProfileBytes: ByteArray? = null
     ) {
         fun release() {
             bitmap?.recycle()
@@ -109,11 +116,20 @@ class ImageExporter(
                 coroutineContext.ensureActive()
                 onProgress(0.80f)
                 val fileName = buildOutputFilename(project, settings)
-                encodePayloadToFile(rendered, tempFile, settings.format, settings.quality)
+                val isUltraHdr = encodePayloadToFile(
+                    payload = rendered,
+                    file = tempFile,
+                    format = settings.format,
+                    quality = settings.quality,
+                    sourceUriForExif = if (settings.preserveExif && settings.format.supportsExifPreservation) {
+                        Uri.parse(project.original.uriString)
+                    } else null,
+                    stripGps = settings.stripGps
+                )
 
-                val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation) {
+                val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation && settings.format != ExportFormat.ULTRA_HDR_JPEG) {
                     copyExifMetadata(Uri.parse(project.original.uriString), tempFile, settings.stripGps)
-                } else false
+                } else settings.preserveExif && settings.format == ExportFormat.ULTRA_HDR_JPEG
 
                 coroutineContext.ensureActive()
                 onProgress(0.92f)
@@ -125,7 +141,10 @@ class ImageExporter(
                     width = rendered.width,
                     height = rendered.height,
                     format = settings.format,
-                    exifPreserved = exifApplied
+                    exifPreserved = exifApplied,
+                    isUltraHdrVerified = isUltraHdr,
+                    outputColorSpaceLabel = rendered.outputColorSpace.labelPt,
+                    iccProfileEmbedded = rendered.iccProfileBytes != null
                 )
             } finally {
                 rendered.release()
@@ -151,11 +170,20 @@ class ImageExporter(
             try {
                 coroutineContext.ensureActive()
                 onProgress(0.85f)
-                encodePayloadToFile(rendered, outFile, settings.format, settings.quality)
+                val isUltraHdr = encodePayloadToFile(
+                    payload = rendered,
+                    file = outFile,
+                    format = settings.format,
+                    quality = settings.quality,
+                    sourceUriForExif = if (settings.preserveExif && settings.format.supportsExifPreservation) {
+                        Uri.parse(project.original.uriString)
+                    } else null,
+                    stripGps = settings.stripGps
+                )
 
-                val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation) {
+                val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation && settings.format != ExportFormat.ULTRA_HDR_JPEG) {
                     copyExifMetadata(Uri.parse(project.original.uriString), outFile, settings.stripGps)
-                } else false
+                } else settings.preserveExif && settings.format == ExportFormat.ULTRA_HDR_JPEG
 
                 val shareUri = FileProvider.getUriForFile(
                     context,
@@ -170,7 +198,10 @@ class ImageExporter(
                     width = rendered.width,
                     height = rendered.height,
                     format = settings.format,
-                    exifPreserved = exifApplied
+                    exifPreserved = exifApplied,
+                    isUltraHdrVerified = isUltraHdr,
+                    outputColorSpaceLabel = rendered.outputColorSpace.labelPt,
+                    iccProfileEmbedded = rendered.iccProfileBytes != null
                 )
             } finally {
                 rendered.release()
@@ -192,11 +223,20 @@ class ImageExporter(
             try {
                 coroutineContext.ensureActive()
                 onProgress(0.84f)
-                encodePayloadToFile(rendered, tempFile, settings.format, settings.quality)
+                val isUltraHdr = encodePayloadToFile(
+                    payload = rendered,
+                    file = tempFile,
+                    format = settings.format,
+                    quality = settings.quality,
+                    sourceUriForExif = if (settings.preserveExif && settings.format.supportsExifPreservation) {
+                        Uri.parse(project.original.uriString)
+                    } else null,
+                    stripGps = settings.stripGps
+                )
 
-                val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation) {
+                val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation && settings.format != ExportFormat.ULTRA_HDR_JPEG) {
                     copyExifMetadata(Uri.parse(project.original.uriString), tempFile, settings.stripGps)
-                } else false
+                } else settings.preserveExif && settings.format == ExportFormat.ULTRA_HDR_JPEG
 
                 coroutineContext.ensureActive()
                 context.contentResolver.openOutputStream(destinationUri)?.use { out ->
@@ -209,7 +249,10 @@ class ImageExporter(
                     width = rendered.width,
                     height = rendered.height,
                     format = settings.format,
-                    exifPreserved = exifApplied
+                    exifPreserved = exifApplied,
+                    isUltraHdrVerified = isUltraHdr,
+                    outputColorSpaceLabel = rendered.outputColorSpace.labelPt,
+                    iccProfileEmbedded = rendered.iccProfileBytes != null
                 )
             } finally {
                 rendered.release()
@@ -235,10 +278,19 @@ class ImageExporter(
             try {
                 coroutineContext.ensureActive()
                 onProgress(0.85f)
-                encodePayloadToFile(rendered, tempFile, settings.format, settings.quality)
-                val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation) {
+                val isUltraHdr = encodePayloadToFile(
+                    payload = rendered,
+                    file = tempFile,
+                    format = settings.format,
+                    quality = settings.quality,
+                    sourceUriForExif = if (settings.preserveExif && settings.format.supportsExifPreservation) {
+                        Uri.parse(project.original.uriString)
+                    } else null,
+                    stripGps = settings.stripGps
+                )
+                val exifApplied = if (settings.preserveExif && settings.format.supportsExifPreservation && settings.format != ExportFormat.ULTRA_HDR_JPEG) {
                     copyExifMetadata(Uri.parse(project.original.uriString), tempFile, settings.stripGps)
-                } else false
+                } else settings.preserveExif && settings.format == ExportFormat.ULTRA_HDR_JPEG
                 coroutineContext.ensureActive()
                 outputFile.parentFile?.mkdirs()
                 tempFile.copyTo(outputFile, overwrite = true)
@@ -249,7 +301,10 @@ class ImageExporter(
                     width = rendered.width,
                     height = rendered.height,
                     format = settings.format,
-                    exifPreserved = exifApplied
+                    exifPreserved = exifApplied,
+                    isUltraHdrVerified = isUltraHdr,
+                    outputColorSpaceLabel = rendered.outputColorSpace.labelPt,
+                    iccProfileEmbedded = rendered.iccProfileBytes != null
                 )
             } finally {
                 rendered.release()
@@ -281,6 +336,15 @@ class ImageExporter(
 
         // Explicit custom lens profile integrity guard: never silently drop a deleted custom profile on export!
         engine.validateLensProfileStrict(adjustments)
+
+        val effectiveColorSpace = resolveEffectiveOutputColorSpace(settings)
+        val wantsHdrPipeline = settings.format == ExportFormat.ULTRA_HDR_JPEG ||
+            !adjustments.hdr.isNeutral() ||
+            effectiveColorSpace != com.example.domain.model.HdrColorSpace.SRGB
+
+        if (wantsHdrPipeline) {
+            return renderHdrOrWideGamutForExport(project, adjustments, settings, effectiveColorSpace, onProgress)
+        }
 
         if (project.original.isRaw) {
             return renderRawForExport(project, adjustments, settings, onProgress)
@@ -595,22 +659,251 @@ class ImageExporter(
         canvas.drawText(text, bitmap.width - pad, bitmap.height - pad, paint)
     }
 
+    private fun resolveEffectiveOutputColorSpace(settings: ExportSettings): com.example.domain.model.HdrColorSpace {
+        val supported = settings.format.supportedOutputColorSpaces()
+        return if (settings.outputColorSpace in supported) settings.outputColorSpace else supported.first()
+    }
+
+    /**
+     * Genuine PH Studio 1.7 HDR / Ultra HDR / Wide-Gamut export pipeline:
+     * - Loads true scene-linear float source from persisted HDR merge asset, RAW scene-linear development,
+     *   Ultra HDR JPEG gain-map reconstruction, or linear wide-gamut decode.
+     * - Executes [com.example.hdr.HdrProcessingEngine] preserving >1.0 highlight headroom and
+     *   regenerating a fresh pixel-aligned gain map after all edits & geometric warps.
+     * - Encodes into Ultra HDR JPEG (verified!), wide-gamut JPEG with ICC, or 16-bit PNG/TIFF with ICC.
+     */
+    private suspend fun renderHdrOrWideGamutForExport(
+        project: PhotoProject,
+        adjustments: AdjustmentSettings,
+        settings: ExportSettings,
+        outputColorSpace: com.example.domain.model.HdrColorSpace,
+        onProgress: (Float) -> Unit
+    ): RenderedExportPayload {
+        coroutineContext.ensureActive()
+        onProgress(0.08f)
+        val originalUri = Uri.parse(project.original.uriString)
+        val targetMaxEdge = resolveTargetMaxEdge(settings)
+
+        val activeCtx = coroutineContext
+        val cancelCheck: () -> Unit = { activeCtx.ensureActive() }
+        // 1. Acquire true linear source buffer
+        val sourceLinear: com.example.hdr.HdrImageBuffer = when {
+            !adjustments.hdr.hdrAssetId.isNullOrBlank() && hdrAssetStore?.hasAsset(adjustments.hdr.hdrAssetId) == true -> {
+                hdrAssetStore.loadFloatHdrAsset(adjustments.hdr.hdrAssetId)
+                    ?: error("Ativo HDR persistido não encontrado ou corrompido.")
+            }
+            project.original.isRaw -> {
+                val rawFrame = RawImageDecoder.decodeFromUri(context, originalUri)
+                val developed = RawProcessingEngine.develop(
+                    frame = rawFrame,
+                    settings = adjustments.rawDevelopment,
+                    maxLongEdge = null,
+                    preserveExtendedHdrHeadroom = true
+                ) { rawFrac -> onProgress(0.08f + rawFrac * 0.25f) }
+                com.example.hdr.HdrImageBuffer.fromFloatRgbBuffer(developed, com.example.domain.model.HdrTransferFunction.LINEAR)
+            }
+            else -> {
+                val rawBytes = ImageDecoderUtil.openStream(context, originalUri)?.use { it.readBytes() }
+                val ultra = rawBytes?.let { com.example.hdr.UltraHdrCodec.decodeUltraHdrJpeg(it, maxLongEdge = null) }
+                if (ultra != null) {
+                    val sdrLin = com.example.hdr.HdrImageBuffer.fromSdrBitmapLinear(
+                        ultra.sdrBitmap,
+                        sourceSpace = ultra.metadata.detectedColorSpace,
+                        checkCancellation = cancelCheck
+                    )
+                    ultra.sdrBitmap.recycle()
+                    com.example.hdr.GainMapProcessor.reconstructHdr(sdrLin, ultra.gainMap, checkCancellation = cancelCheck)
+                } else {
+                    val strictOriginal = (targetMaxEdge == null) || !adjustments.crop.isNeutral()
+                    val bmp = ImageDecoderUtil.decodeBitmap(
+                        context = context,
+                        uri = originalUri,
+                        maxLongEdge = if (strictOriginal) null else targetMaxEdge,
+                        policy = if (strictOriginal) DecodePolicy.STRICT_ORIGINAL else DecodePolicy.ADAPTIVE_PREVIEW
+                    ) ?: error("Não foi possível decodificar a fotografia original.")
+                    try {
+                        val detectedSpace = rawBytes?.let { com.example.hdr.UltraHdrCodec.inspectJpegBytes(it).detectedColorSpace }
+                            ?: com.example.domain.model.HdrColorSpace.SRGB
+                        com.example.hdr.HdrImageBuffer.fromSdrBitmapLinear(
+                            bmp,
+                            sourceSpace = detectedSpace,
+                            checkCancellation = cancelCheck
+                        )
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+        }
+
+        val decodedW = sourceLinear.width
+        val decodedH = sourceLinear.height
+        val activeLut = if (!adjustments.lut.isNeutral()) {
+            engine.lutEngine.resolveLut(adjustments.lut.lutId)
+                ?: throw MissingLutDependencyException(adjustments.lut.lutId ?: "")
+        } else null
+
+        // For export, disable visual overlays (soft proofing warning / clipping overlay) so final file is clean
+        val exportAdj = adjustments.copy(
+            hdr = adjustments.hdr.copy(
+                enabled = true,
+                mode = if (settings.format == ExportFormat.ULTRA_HDR_JPEG && adjustments.hdr.mode == com.example.domain.model.HdrProcessingMode.SDR) {
+                    if (sourceLinear.hasExtendedHdrValues()) com.example.domain.model.HdrProcessingMode.HDR
+                    else com.example.domain.model.HdrProcessingMode.CREATIVE_SDR_TONEMAP
+                } else adjustments.hdr.mode,
+                showClippingOverlay = false,
+                showOutOfGamutOverlay = false,
+                softProofing = adjustments.hdr.softProofing.copy(enabled = false)
+            )
+        )
+
+        val render = com.example.hdr.HdrProcessingEngine.process(
+            sourceLinear = sourceLinear,
+            settings = exportAdj,
+            creativeEngine = engine,
+            activeLut = activeLut,
+            displaySpace = outputColorSpace,
+            applyCropAndGeometry = true,
+            resamplingQuality = com.example.domain.model.OpticalResamplingQuality.LANCZOS_EXPORT,
+            regenerateGainMap = (settings.format == ExportFormat.ULTRA_HDR_JPEG),
+            maxGainMapLongEdge = 1024
+        ) { frac -> onProgress(0.33f + frac * 0.42f) }
+
+        val iccBytes = if (settings.embedIccProfile && (outputColorSpace != com.example.domain.model.HdrColorSpace.SRGB || settings.format == ExportFormat.ULTRA_HDR_JPEG || settings.format.isHighBitDepth16)) {
+            com.example.hdr.IccProfileManager.generateIccProfile(outputColorSpace)
+        } else null
+
+        if (settings.format == ExportFormat.ULTRA_HDR_JPEG) {
+            var sdrBmp = render.sdrBitmap
+            var gainMap = render.regeneratedGainMap
+                ?: com.example.hdr.GainMapProcessor.generateGainMap(render.sdrLinearBuffer, render.hdrLinearBuffer)
+
+            if (targetMaxEdge != null && max(sdrBmp.width, sdrBmp.height) > targetMaxEdge) {
+                val scale = targetMaxEdge.toFloat() / max(sdrBmp.width, sdrBmp.height).toFloat()
+                val nw = (sdrBmp.width * scale).roundToInt().coerceAtLeast(1)
+                val nh = (sdrBmp.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(sdrBmp, nw, nh, true)
+                if (scaled !== sdrBmp) sdrBmp.recycle()
+                sdrBmp = scaled
+            }
+            if (settings.watermarkText.isNotBlank()) {
+                val mutable = if (sdrBmp.isMutable) sdrBmp else sdrBmp.copy(Bitmap.Config.ARGB_8888, true).also { sdrBmp.recycle() }
+                drawWatermark(mutable, settings.watermarkText.trim())
+                sdrBmp = mutable
+            }
+            if (render.previewBitmap !== render.sdrBitmap) render.previewBitmap.recycle()
+
+            return RenderedExportPayload(
+                floatBuffer = null,
+                bitmap = sdrBmp,
+                width = sdrBmp.width,
+                height = sdrBmp.height,
+                regeneratedGainMap = gainMap,
+                outputColorSpace = outputColorSpace,
+                iccProfileBytes = iccBytes
+            )
+        }
+
+        // Convert SDR tone-mapped linear buffer to requested outputColorSpace with gamut mapping for 16-bit PNG/TIFF or 8-bit JPEG
+        val targetLinear = render.sdrLinearBuffer.convertLinearSpaceTo(outputColorSpace, cancelCheck)
+        val encodedFloat = FloatRgbBuffer.allocate(targetLinear.width, targetLinear.height, sourceBitDepth = 16)
+        val mapped = FloatArray(3)
+        val dstTf = outputColorSpace.defaultTransfer
+        for (i in 0 until targetLinear.pixelCount) {
+            com.example.hdr.GamutMappingEngine.mapLinearPixel(
+                targetLinear.r[i], targetLinear.g[i], targetLinear.b[i],
+                outputColorSpace, settings.gamutMappingIntent, mapped, upperLimit = 1.0f
+            )
+            encodedFloat.r[i] = com.example.hdr.ColorManagementEngine.fromLinear(mapped[0].toDouble(), dstTf).toFloat().coerceIn(0f, 1f)
+            encodedFloat.g[i] = com.example.hdr.ColorManagementEngine.fromLinear(mapped[1].toDouble(), dstTf).toFloat().coerceIn(0f, 1f)
+            encodedFloat.b[i] = com.example.hdr.ColorManagementEngine.fromLinear(mapped[2].toDouble(), dstTf).toFloat().coerceIn(0f, 1f)
+        }
+        render.sdrBitmap.recycle()
+        if (render.previewBitmap !== render.sdrBitmap) render.previewBitmap.recycle()
+
+        val resizedFloat = if (targetMaxEdge != null) encodedFloat.downsampleToMaxEdge(targetMaxEdge) else encodedFloat
+        if (targetMaxEdge == null) {
+            val (expW, expH) = computeExpectedDimensions(decodedW, decodedH, adjustments, settings)
+            if (abs(resizedFloat.width - expW) > 2 || abs(resizedFloat.height - expH) > 2) {
+                error("Dimensões de exportação inconsistentes: obtido ${resizedFloat.width}×${resizedFloat.height}, esperado ${expW}×${expH}.")
+            }
+        }
+
+        if (settings.format.isHighBitDepth16) {
+            if (settings.watermarkText.isNotBlank()) {
+                blendWatermarkOntoFloatBuffer(resizedFloat, settings.watermarkText.trim())
+            }
+            return RenderedExportPayload(
+                floatBuffer = resizedFloat,
+                bitmap = null,
+                width = resizedFloat.width,
+                height = resizedFloat.height,
+                outputColorSpace = outputColorSpace,
+                iccProfileBytes = iccBytes
+            )
+        }
+
+        val bmp = resizedFloat.toDisplayBitmap8Bit()
+        if (settings.watermarkText.isNotBlank()) {
+            drawWatermark(bmp, settings.watermarkText.trim())
+        }
+        return RenderedExportPayload(
+            floatBuffer = null,
+            bitmap = bmp,
+            width = bmp.width,
+            height = bmp.height,
+            outputColorSpace = outputColorSpace,
+            iccProfileBytes = iccBytes
+        )
+    }
+
     private suspend fun encodePayloadToFile(
         payload: RenderedExportPayload,
         file: File,
         format: ExportFormat,
-        quality: Int
-    ) {
+        quality: Int,
+        sourceUriForExif: Uri? = null,
+        stripGps: Boolean = true
+    ): Boolean {
+        if (format == ExportFormat.ULTRA_HDR_JPEG) {
+            val bitmap = payload.bitmap ?: error("Imagem base SDR indisponível para Ultra HDR.")
+            val gainMap = payload.regeneratedGainMap ?: error("Gain map Ultra HDR não foi gerado.")
+            val primaryTemp = createUniqueTempFile("jpg")
+            val ultraBytes = try {
+                FileOutputStream(primaryTemp).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(75, 100), out)
+                }
+                if (sourceUriForExif != null) {
+                    copyExifMetadata(sourceUriForExif, primaryTemp, stripGps)
+                }
+                com.example.hdr.UltraHdrCodec.encodeUltraHdrFromPrimaryJpeg(
+                    primaryJpegInput = primaryTemp.readBytes(),
+                    gainMap = gainMap,
+                    gainMapQuality = quality.coerceIn(85, 98),
+                    iccProfile = payload.iccProfileBytes
+                )
+            } finally {
+                primaryTemp.delete()
+            }
+            // Verify Ultra HDR structure right after encoding (never export a broken/mislabeled Ultra HDR!)
+            if (!com.example.hdr.UltraHdrCodec.verifyUltraHdrBytes(ultraBytes)) {
+                error("Falha na verificação pós-exportação do gain map Ultra HDR.")
+            }
+            file.writeBytes(ultraBytes)
+            return true
+        }
         if (format == ExportFormat.PNG_16BIT) {
             val buf = payload.floatBuffer ?: error("Buffer de alta profundidade indisponível para PNG 16-bit.")
             FileOutputStream(file).use { out ->
                 Png16BitEncoder.encode(
                     buffer = buf,
                     output = out,
+                    iccProfile = payload.iccProfileBytes,
+                    iccProfileName = payload.outputColorSpace.labelPt,
                     checkCancellation = { /* checked by caller */ }
                 )
             }
-            return
+            return false
         }
         if (format == ExportFormat.TIFF_16BIT) {
             val buf = payload.floatBuffer ?: error("Buffer de alta profundidade indisponível para TIFF 16-bit.")
@@ -618,10 +911,11 @@ class ImageExporter(
                 Tiff16BitEncoder.encode(
                     buffer = buf,
                     output = out,
+                    iccProfile = payload.iccProfileBytes,
                     checkCancellation = { /* checked by caller */ }
                 )
             }
-            return
+            return false
         }
 
         val bitmap = payload.bitmap ?: error("Imagem renderizada indisponível para exportação.")
@@ -640,13 +934,23 @@ class ImageExporter(
                 @Suppress("DEPRECATION")
                 Bitmap.CompressFormat.WEBP
             }
-            ExportFormat.PNG_16BIT, ExportFormat.TIFF_16BIT -> error("Formato 16-bit tratado separadamente.")
+            ExportFormat.PNG_16BIT, ExportFormat.TIFF_16BIT, ExportFormat.ULTRA_HDR_JPEG ->
+                error("Formato especial tratado separadamente.")
         }
         val effectiveQuality = if (format.isLossless) 100 else quality.coerceIn(10, 100)
-        FileOutputStream(file).use { out ->
-            val ok = bitmap.compress(compressFormat, effectiveQuality, out)
+        if (format == ExportFormat.JPEG && payload.iccProfileBytes != null) {
+            val baos = java.io.ByteArrayOutputStream()
+            val ok = bitmap.compress(compressFormat, effectiveQuality, baos)
             if (!ok) error("Falha na codificação da imagem no formato ${format.label}.")
+            val withIcc = com.example.hdr.IccProfileManager.embedIccInJpeg(baos.toByteArray(), payload.iccProfileBytes)
+            file.writeBytes(withIcc)
+        } else {
+            FileOutputStream(file).use { out ->
+                val ok = bitmap.compress(compressFormat, effectiveQuality, out)
+                if (!ok) error("Falha na codificação da imagem no formato ${format.label}.")
+            }
         }
+        return false
     }
 
     private fun copyExifMetadata(sourceUri: Uri, targetJpegFile: File, stripGps: Boolean): Boolean =
@@ -694,7 +998,7 @@ class ImageExporter(
                 }
             }
 
-            dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "PH Studio Android 1.6")
+            dstExif.setAttribute(ExifInterface.TAG_SOFTWARE, "PH Studio Android 1.7")
             dstExif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             dstExif.saveAttributes()
             true

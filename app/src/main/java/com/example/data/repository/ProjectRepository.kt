@@ -42,7 +42,8 @@ class ProjectRepository(
     private val albumDao: AlbumDao,
     private val versionDao: ProjectVersionDao,
     private val serializer: AdjustmentJsonSerializer,
-    private val engine: ImageProcessingEngine
+    private val engine: ImageProcessingEngine,
+    private val hdrAssetStore: com.example.hdr.HdrAssetStore? = null
 ) {
 
     val allProjects: Flow<List<PhotoProject>> = projectDao.observeAllProjects().map { list ->
@@ -152,8 +153,41 @@ class ProjectRepository(
                 }
             }
 
-            val formatLabel = inferStandardFormatLabel(basicMeta.displayName, basicMeta.mimeType)
-            val initialAdj = AdjustmentSettings()
+            var formatLabel = inferStandardFormatLabel(basicMeta.displayName, basicMeta.mimeType)
+            var initialAdj = AdjustmentSettings()
+
+            // Inspect genuine binary Ultra HDR gain map & embedded ICC profile for JPEG files
+            if (formatLabel == "JPEG") {
+                val jpegBytes = runCatching {
+                    ImageDecoderUtil.openStream(context, durableUri)?.use { it.readBytes() }
+                }.getOrNull()
+                if (jpegBytes != null && jpegBytes.isNotEmpty()) {
+                    val hdrInfo = com.example.hdr.UltraHdrCodec.inspectJpegBytes(jpegBytes)
+                    if (hdrInfo.isUltraHdr && hdrInfo.hasGainMap) {
+                        formatLabel = "Ultra HDR"
+                        initialAdj = initialAdj.copy(
+                            hdr = com.example.domain.model.HdrDevelopmentSettings(
+                                enabled = true,
+                                mode = com.example.domain.model.HdrProcessingMode.HDR,
+                                workingColorSpace = if (hdrInfo.detectedColorSpace.isWideGamut) {
+                                    hdrInfo.detectedColorSpace
+                                } else {
+                                    com.example.domain.model.HdrColorSpace.LINEAR_EXTENDED_SRGB
+                                },
+                                sourceKind = com.example.domain.model.HdrSourceKind.ULTRA_HDR_GAIN_MAP
+                            )
+                        )
+                    } else if (hdrInfo.detectedColorSpace.isWideGamut) {
+                        initialAdj = initialAdj.copy(
+                            hdr = initialAdj.hdr.copy(
+                                workingColorSpace = hdrInfo.detectedColorSpace,
+                                sourceKind = com.example.domain.model.HdrSourceKind.WIDE_GAMUT_SDR
+                            )
+                        )
+                    }
+                }
+            }
+
             val initialHistory = EditHistory(
                 entries = listOf(EditHistoryEntry(label = "Estado inicial", timestamp = now, adjustments = initialAdj)),
                 currentIndex = 0
@@ -182,6 +216,96 @@ class ProjectRepository(
             created.add(entity.toDomain())
         }
         created
+    }
+
+    /**
+     * Persists a genuine HDR Exposure Merge result as a new non-destructive project:
+     * - Stores the full unbounded 32-bit float HDR radiance buffer in [hdrAssetStore]
+     * - Writes a genuine Ultra HDR JPEG master into `filesDir/originals/` so thumbnails & exports stay durable
+     * - Never modifies any of the user's original bracket photographs!
+     */
+    suspend fun createProjectFromHdrMerge(
+        mergeResult: com.example.hdr.HdrExposureMergeResult,
+        displayName: String
+    ): PhotoProject = withContext(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val safeBase = displayName.trim().ifEmpty { "HDR_Mesclado_${id.take(6)}" }
+        val finalName = if (safeBase.endsWith(".jpg", ignoreCase = true)) safeBase else "$safeBase.jpg"
+
+        val hdrAssetId = hdrAssetStore?.saveFloatHdrAsset(mergeResult.mergedHdrBuffer, preferredId = "hdr_merge_${id.take(10)}")
+        val originalsDir = File(context.filesDir, "originals").apply { mkdirs() }
+        val masterFile = File(originalsDir, "${id}_ultrahdr.jpg")
+        val ultraHdrBytes = com.example.hdr.UltraHdrCodec.encodeUltraHdrJpeg(
+            sdrBitmap = mergeResult.previewSdrBitmap,
+            gainMap = mergeResult.regeneratedGainMap,
+            quality = 95,
+            iccProfile = com.example.hdr.IccProfileManager.generateIccProfile(com.example.domain.model.HdrColorSpace.DISPLAY_P3)
+        )
+        masterFile.writeBytes(ultraHdrBytes)
+
+        val initialAdj = AdjustmentSettings(
+            hdr = com.example.domain.model.HdrDevelopmentSettings(
+                enabled = true,
+                mode = com.example.domain.model.HdrProcessingMode.HDR,
+                workingColorSpace = mergeResult.mergedHdrBuffer.colorSpace,
+                hdrAssetId = hdrAssetId,
+                sourceKind = com.example.domain.model.HdrSourceKind.HDR_MERGED_RADIANCE
+            )
+        )
+        val initialHistory = EditHistory(
+            entries = listOf(EditHistoryEntry(label = "Mesclagem HDR inicial", timestamp = now, adjustments = initialAdj)),
+            currentIndex = 0
+        )
+        val thumbFile = File(thumbnailDir(), "${id}_${now}.jpg")
+        FileOutputStream(thumbFile).use { out ->
+            mergeResult.previewSdrBitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        }
+
+        val entity = PhotoProjectEntity(
+            id = id,
+            originalUri = Uri.fromFile(masterFile).toString(),
+            displayName = finalName,
+            mimeType = "image/jpeg",
+            width = mergeResult.mergedHdrBuffer.width,
+            height = mergeResult.mergedHdrBuffer.height,
+            fileSizeBytes = masterFile.length(),
+            adjustmentsJson = serializer.serializeAdjustments(initialAdj),
+            isFavorite = false,
+            createdAt = now,
+            modifiedAt = now,
+            thumbnailPath = thumbFile.absolutePath,
+            historyJson = serializer.serializeHistory(initialHistory),
+            historyIndex = 0,
+            isRaw = false,
+            rawMetadataJson = null,
+            fileFormatLabel = "Ultra HDR"
+        )
+        projectDao.upsertProject(entity)
+        entity.toDomain()
+    }
+
+    /**
+     * Collects every HDR asset ID referenced by active projects, undo/redo history, or saved versions
+     * so orphan cleanup NEVER breaks any project, history entry, version, or duplicate!
+     */
+    suspend fun collectAllReferencedHdrAssetIds(): Set<String> = withContext(Dispatchers.IO) {
+        val ids = HashSet<String>()
+        val projects = projectDao.getAllProjectsOnce()
+        for (p in projects) {
+            val adj = serializer.deserializeAdjustments(p.adjustmentsJson)
+            adj.hdr.hdrAssetId?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+            val hist = serializer.deserializeHistory(p.historyJson, p.historyIndex, adj)
+            for (entry in hist.entries) {
+                entry.adjustments.hdr.hdrAssetId?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+            }
+            val versions = versionDao.getVersionsForProjectOnce(p.id)
+            for (v in versions) {
+                val vAdj = serializer.deserializeAdjustments(v.adjustmentsJson)
+                vAdj.hdr.hdrAssetId?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+            }
+        }
+        ids
     }
 
     private fun inferStandardFormatLabel(displayName: String, mimeType: String): String {

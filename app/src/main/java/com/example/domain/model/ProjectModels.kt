@@ -13,12 +13,14 @@ enum class SyncCategory(val labelPt: String) {
     EFFECTS("Efeitos"),
     DETAIL("Detalhes"),
     OPTICS("Óptica"),
+    HDR("HDR e Cor"),
     CROP_GEOMETRY("Corte e Geometria")
 }
 
 enum class LibraryFormatFilter(val labelPt: String) {
     ALL("Todas"),
     RAW_DNG("RAW / DNG"),
+    ULTRA_HDR("Ultra HDR"),
     JPEG("JPEG"),
     HEIC("HEIC"),
     PNG("PNG")
@@ -34,7 +36,8 @@ data class OriginalImageReference(
     val fileSizeBytes: Long = 0L,
     val isRaw: Boolean = false,
     val rawMetadata: com.example.raw.RawImageMetadata? = null,
-    val fileFormatLabel: String = "JPEG"
+    val fileFormatLabel: String = "JPEG",
+    val hdrMetadata: HdrImageMetadata? = null
 )
 
 data class PhotoProject(

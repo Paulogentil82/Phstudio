@@ -186,14 +186,14 @@ class LensProfileRepository(private val context: Context) {
             runCatching {
                 val parsed = LensProfileParser.parseLensfunXml(
                     xmlContent = xml,
-                    sourceAttribution = "Lensfun Open-Source Database (verificado)",
+                    sourceAttribution = "Perfil Óptico de Referência PH Studio (esquema Lensfun XML v2; aproximado — não verificado contra commit upstream)",
                     license = "CC-BY-SA-3.0",
                     markAsBuiltIn = true
                 )
                 builtInCameras.clear()
                 builtInCameras.addAll(parsed.cameras)
                 builtInLenses.clear()
-                builtInLenses.addAll(parsed.lenses)
+                builtInLenses.addAll(parsed.lenses.map { it.copy(isApproximateCalibration = true) })
                 unsupportedAssetNotes = parsed.unsupportedModelNotes
             }
         }

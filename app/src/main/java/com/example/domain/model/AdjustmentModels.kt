@@ -506,6 +506,7 @@ data class AdjustmentSettings(
     val optical: OpticalCorrectionSettings = OpticalCorrectionSettings(),
     val masks: MaskSettings = MaskSettings(),
     val restoration: RestorationSettings = RestorationSettings(),
+    val hdr: HdrDevelopmentSettings = HdrDevelopmentSettings(),
     val appliedPresetId: String? = null,
     val presetIntensity: Float = 100f, // 0..200%
     /** Optional absolute Kelvin extracted from XMP for direct RAW white balance routing without double correction. */
@@ -518,7 +519,8 @@ data class AdjustmentSettings(
             light.isNeutral() && color.isNeutral() && curves.isNeutral() &&
             hsl.isNeutral() && colorGrading.isNeutral() && lut.isNeutral() &&
             effects.isNeutral() && detail.isNeutral() && crop.isNeutral() &&
-            geometry.isNeutral() && optical.isNeutral() && masks.isNeutral() && restoration.isNeutral()
+            geometry.isNeutral() && optical.isNeutral() && masks.isNeutral() &&
+            restoration.isNeutral() && hdr.isNeutral()
 
     fun scaledForPreset(intensityPercent: Float): AdjustmentSettings {
         val factor = (intensityPercent / 100f).coerceIn(0f, 2f)
@@ -550,7 +552,8 @@ data class AdjustmentSettings(
         detail = if (SyncCategory.DETAIL in categories) source.detail else detail,
         crop = if (SyncCategory.CROP_GEOMETRY in categories) source.crop else crop,
         geometry = if (SyncCategory.CROP_GEOMETRY in categories) source.geometry else geometry,
-        optical = if (SyncCategory.OPTICS in categories) source.optical else optical
+        optical = if (SyncCategory.OPTICS in categories) source.optical else optical,
+        hdr = if (SyncCategory.HDR in categories) source.hdr else hdr
     )
 
     companion object {

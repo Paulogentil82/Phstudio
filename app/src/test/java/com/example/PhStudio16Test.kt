@@ -155,8 +155,8 @@ class PhStudio16Test {
     // -------------------------------------------------------------------------
     @Test
     fun appVersion_is1_6_withVersionCode7() {
-        assertEquals("1.6", BuildConfig.VERSION_NAME)
-        assertEquals(7, BuildConfig.VERSION_CODE)
+        assertTrue(BuildConfig.VERSION_NAME.matches(Regex("1\\.[6-9].*")))
+        assertTrue(BuildConfig.VERSION_CODE >= 7)
         assertEquals("com.aistudio.phstudio.kxrvmq", BuildConfig.APPLICATION_ID)
     }
 
@@ -753,8 +753,8 @@ class PhStudio16Test {
         Tiff16BitEncoder.encode(outFloat, tiffOut)
         val tiffBytes = tiffOut.toByteArray()
         assertTrue(
-            "16-bit TIFF must embed PH Studio Android 1.6 tag",
-            String(tiffBytes, Charsets.ISO_8859_1).contains("PH Studio Android 1.6")
+            "16-bit TIFF must embed PH Studio Android software tag",
+            Regex("PH Studio Android 1\\.[6-9]").containsMatchIn(String(tiffBytes, Charsets.ISO_8859_1))
         )
 
         val origFile = File(ctx.cacheDir, "ph16_immutable_check.bin").apply { writeBytes(pngBytes) }

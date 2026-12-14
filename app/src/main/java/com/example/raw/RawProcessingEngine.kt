@@ -40,6 +40,7 @@ object RawProcessingEngine {
         settings: RawDevelopmentSettings,
         forFastInteractivePreview: Boolean = false,
         maxLongEdge: Int? = null,
+        preserveExtendedHdrHeadroom: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): FloatRgbBuffer = withContext(Dispatchers.Default) {
         developSync(
@@ -47,6 +48,7 @@ object RawProcessingEngine {
             settings = settings,
             forFastInteractivePreview = forFastInteractivePreview,
             maxLongEdge = maxLongEdge,
+            preserveExtendedHdrHeadroom = preserveExtendedHdrHeadroom,
             checkCancellation = { coroutineContext.ensureActive() },
             onProgress = onProgress
         )
@@ -54,12 +56,18 @@ object RawProcessingEngine {
 
     /**
      * Synchronous development entrypoint for deterministic tests and export orchestration.
+     *
+     * When [preserveExtendedHdrHeadroom] is `true`, Stage 10 preserves true unbounded scene-linear
+     * float values (`> 1.0f`) in [settings.workingColorSpace] without compressing or clamping into
+     * display-referred SDR `[0..1]`, enabling genuine HDR RAW development in PH Studio 1.7.
+     * Legacy SDR projects leave [preserveExtendedHdrHeadroom] = `false` for bit-exact parity.
      */
     fun developSync(
         frame: RawDecodedFrame,
         settings: RawDevelopmentSettings,
         forFastInteractivePreview: Boolean = false,
         maxLongEdge: Int? = null,
+        preserveExtendedHdrHeadroom: Boolean = false,
         checkCancellation: () -> Unit = {},
         onProgress: ((Float) -> Unit)? = null
     ): FloatRgbBuffer {
@@ -223,17 +231,21 @@ object RawProcessingEngine {
         }
         onProgress?.invoke(0.80f)
 
-        // Stage 10: Working Color Space -> Linear sRGB -> PH Camera Profile + Tone Mapping -> Display Float sRGB
-        for (i in 0 until pixelCount) {
-            if ((i and 65535) == 0) checkCancellation()
-            rgb[0] = linearBuffer.r[i]
-            rgb[1] = linearBuffer.g[i]
-            rgb[2] = linearBuffer.b[i]
-            RawColorScience.workingLinearToSrgbLinear(rgb, settings.workingColorSpace)
-            RawColorScience.applyCameraProfileAndToneMap(rgb, settings.cameraProfile, settings.toneMappingMode)
-            linearBuffer.r[i] = rgb[0]
-            linearBuffer.g[i] = rgb[1]
-            linearBuffer.b[i] = rgb[2]
+        // Stage 10:
+        // - Standard SDR path: Working Color Space -> Linear sRGB -> PH Camera Profile + Tone Mapping -> Display Float sRGB [0..1]
+        // - Extended HDR path (PH Studio 1.7): keep true scene-linear unbounded values (> 1.0f) in workingColorSpace!
+        if (!preserveExtendedHdrHeadroom) {
+            for (i in 0 until pixelCount) {
+                if ((i and 65535) == 0) checkCancellation()
+                rgb[0] = linearBuffer.r[i]
+                rgb[1] = linearBuffer.g[i]
+                rgb[2] = linearBuffer.b[i]
+                RawColorScience.workingLinearToSrgbLinear(rgb, settings.workingColorSpace)
+                RawColorScience.applyCameraProfileAndToneMap(rgb, settings.cameraProfile, settings.toneMappingMode)
+                linearBuffer.r[i] = rgb[0]
+                linearBuffer.g[i] = rgb[1]
+                linearBuffer.b[i] = rgb[2]
+            }
         }
 
         // Stage 11: Apply DNG ActiveArea / DefaultCrop, Orientation, and optional preview resize in float precision
@@ -398,8 +410,8 @@ object RawProcessingEngine {
 
     /**
      * Edge-preserving 3x3 bilateral-style noise reduction in scene-linear working space,
-     * operating separately on luminance (Y) and chrominance (Cb/Cr) to remove high-ISO color
-     * blotches without blurring sharp detail.
+     * operating in bounded horizontal strips (128 rows + 1-row halo) to avoid allocating
+     * six full-frame working FloatArrays on high-megapixel RAW files.
      */
     private fun applyLinearRawNoiseReduction(
         buf: FloatRgbBuffer,
@@ -411,82 +423,132 @@ object RawProcessingEngine {
         val h = buf.height
         if (w < 3 || h < 3) return
 
-        val n = buf.pixelCount
-        val yArr = FloatArray(n)
-        val cbArr = FloatArray(n)
-        val crArr = FloatArray(n)
-
-        for (i in 0 until n) {
-            val r = buf.r[i]
-            val g = buf.g[i]
-            val b = buf.b[i]
-            val y = 0.2126f * r + 0.7152f * g + 0.0722f * b
-            yArr[i] = y
-            cbArr[i] = b - y
-            crArr[i] = r - y
-        }
-
-        val outY = yArr.copyOf()
-        val outCb = cbArr.copyOf()
-        val outCr = crArr.copyOf()
+        val stripRows = 128
+        val maxBandH = min(h, stripRows + 2)
+        val bandY = FloatArray(maxBandH * w)
+        val bandCb = FloatArray(maxBandH * w)
+        val bandCr = FloatArray(maxBandH * w)
+        val outY = FloatArray(stripRows * w)
+        val outCb = FloatArray(stripRows * w)
+        val outCr = FloatArray(stripRows * w)
 
         val lumaSigma = 0.015f + lumaStrength * 0.08f
         val chromaSigma = 0.04f + chromaStrength * 0.22f
 
-        for (py in 1 until h - 1) {
-            if ((py and 63) == 0) checkCancellation()
-            val row = py * w
-            for (px in 1 until w - 1) {
-                val idx = row + px
-                val yc = yArr[idx]
-                val cbc = cbArr[idx]
-                val crc = crArr[idx]
+        var yStart = 0
+        while (yStart < h) {
+            checkCancellation()
+            val yEnd = min(h, yStart + stripRows)
+            val srcTop = max(0, yStart - 1)
+            val srcBottom = min(h, yEnd + 1)
+            val bandH = srcBottom - srcTop
 
-                var sumY = 0f; var wSumY = 0f
-                var sumCb = 0f; var sumCr = 0f; var wSumC = 0f
-
-                for (dy in -1..1) {
-                    val nRow = (py + dy) * w
-                    for (dx in -1..1) {
-                        val nIdx = nRow + (px + dx)
-                        val ny = yArr[nIdx]
-                        val diffY = abs(ny - yc)
-
-                        if (lumaStrength > 0.01f) {
-                            val wt = 1f / (1f + (diffY / lumaSigma) * (diffY / lumaSigma))
-                            sumY += ny * wt
-                            wSumY += wt
-                        }
-                        if (chromaStrength > 0.01f) {
-                            val wtC = 1f / (1f + (diffY / chromaSigma) * (diffY / chromaSigma))
-                            sumCb += cbArr[nIdx] * wtC
-                            sumCr += crArr[nIdx] * wtC
-                            wSumC += wtC
-                        }
-                    }
-                }
-
-                if (lumaStrength > 0.01f && wSumY > 0f) {
-                    val filteredY = sumY / wSumY
-                    outY[idx] = yc + (filteredY - yc) * (lumaStrength * 0.75f)
-                }
-                if (chromaStrength > 0.01f && wSumC > 0f) {
-                    val filteredCb = sumCb / wSumC
-                    val filteredCr = sumCr / wSumC
-                    outCb[idx] = cbc + (filteredCb - cbc) * (chromaStrength * 0.85f)
-                    outCr[idx] = crc + (filteredCr - crc) * (chromaStrength * 0.85f)
+            // Populate Y/Cb/Cr for this bounded strip + 1-row halo
+            for (by in 0 until bandH) {
+                val srcRow = (srcTop + by) * w
+                val dstRow = by * w
+                for (px in 0 until w) {
+                    val sIdx = srcRow + px
+                    val dIdx = dstRow + px
+                    val r = buf.r[sIdx]
+                    val g = buf.g[sIdx]
+                    val b = buf.b[sIdx]
+                    val y = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                    bandY[dIdx] = y
+                    bandCb[dIdx] = b - y
+                    bandCr[dIdx] = r - y
                 }
             }
-        }
 
-        for (i in 0 until n) {
-            val y = outY[i]
-            val r = max(0f, y + outCr[i])
-            val b = max(0f, y + outCb[i])
-            val g = max(0f, (y - 0.2126f * r - 0.0722f * b) / 0.7152f)
-            buf.r[i] = r
-            buf.g[i] = g
-            buf.b[i] = b
+            val localRows = yEnd - yStart
+            for (ly in 0 until localRows) {
+                val py = yStart + ly
+                if ((py and 63) == 0) checkCancellation()
+                val by = py - srcTop
+                val outRow = ly * w
+                val bandRow = by * w
+
+                if (py == 0 || py == h - 1) {
+                    System.arraycopy(bandY, bandRow, outY, outRow, w)
+                    System.arraycopy(bandCb, bandRow, outCb, outRow, w)
+                    System.arraycopy(bandCr, bandRow, outCr, outRow, w)
+                    continue
+                }
+
+                // Preserve left & right border pixels
+                outY[outRow] = bandY[bandRow]
+                outCb[outRow] = bandCb[bandRow]
+                outCr[outRow] = bandCr[bandRow]
+                outY[outRow + w - 1] = bandY[bandRow + w - 1]
+                outCb[outRow + w - 1] = bandCb[bandRow + w - 1]
+                outCr[outRow + w - 1] = bandCr[bandRow + w - 1]
+
+                for (px in 1 until w - 1) {
+                    val bIdx = bandRow + px
+                    val yc = bandY[bIdx]
+                    val cbc = bandCb[bIdx]
+                    val crc = bandCr[bIdx]
+
+                    var sumY = 0f; var wSumY = 0f
+                    var sumCb = 0f; var sumCr = 0f; var wSumC = 0f
+
+                    for (dy in -1..1) {
+                        val nRow = (by + dy) * w
+                        for (dx in -1..1) {
+                            val nIdx = nRow + (px + dx)
+                            val ny = bandY[nIdx]
+                            val diffY = abs(ny - yc)
+
+                            if (lumaStrength > 0.01f) {
+                                val wt = 1f / (1f + (diffY / lumaSigma) * (diffY / lumaSigma))
+                                sumY += ny * wt
+                                wSumY += wt
+                            }
+                            if (chromaStrength > 0.01f) {
+                                val wtC = 1f / (1f + (diffY / chromaSigma) * (diffY / chromaSigma))
+                                sumCb += bandCb[nIdx] * wtC
+                                sumCr += bandCr[nIdx] * wtC
+                                wSumC += wtC
+                            }
+                        }
+                    }
+
+                    val oIdx = outRow + px
+                    outY[oIdx] = if (lumaStrength > 0.01f && wSumY > 0f) {
+                        val filteredY = sumY / wSumY
+                        yc + (filteredY - yc) * (lumaStrength * 0.75f)
+                    } else yc
+
+                    if (chromaStrength > 0.01f && wSumC > 0f) {
+                        val filteredCb = sumCb / wSumC
+                        val filteredCr = sumCr / wSumC
+                        outCb[oIdx] = cbc + (filteredCb - cbc) * (chromaStrength * 0.85f)
+                        outCr[oIdx] = crc + (filteredCr - crc) * (chromaStrength * 0.85f)
+                    } else {
+                        outCb[oIdx] = cbc
+                        outCr[oIdx] = crc
+                    }
+                }
+            }
+
+            // Write filtered strip back to buffer in-place
+            for (ly in 0 until localRows) {
+                val dstRow = (yStart + ly) * w
+                val outRow = ly * w
+                for (px in 0 until w) {
+                    val oIdx = outRow + px
+                    val dIdx = dstRow + px
+                    val y = outY[oIdx]
+                    val r = max(0f, y + outCr[oIdx])
+                    val b = max(0f, y + outCb[oIdx])
+                    val g = max(0f, (y - 0.2126f * r - 0.0722f * b) / 0.7152f)
+                    buf.r[dIdx] = r
+                    buf.g[dIdx] = g
+                    buf.b[dIdx] = b
+                }
+            }
+
+            yStart = yEnd
         }
     }
 

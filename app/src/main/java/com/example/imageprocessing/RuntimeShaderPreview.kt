@@ -42,6 +42,7 @@ object RuntimeShaderPreview {
             settings.masks.isNeutral() &&
             settings.restoration.isNeutral() &&
             settings.optical.isNeutral() &&
+            settings.hdr.isNeutral() &&
             settings.crop.isNeutral() &&
             settings.geometry.isNeutral()
 

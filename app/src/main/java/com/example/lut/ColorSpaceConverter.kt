@@ -170,6 +170,8 @@ object ColorSpaceConverter {
             TransferFunction.GAMMA_2_2 -> c.pow(INV_ADOBE_GAMMA)
             TransferFunction.GAMMA_1_8 -> linearToProPhoto(c)
             TransferFunction.LINEAR -> c
+            TransferFunction.PQ_ST2084 -> com.example.hdr.ColorManagementEngine.linearRelativeToPq(linear.coerceAtLeast(0f).toDouble()).toFloat()
+            TransferFunction.HLG -> com.example.hdr.ColorManagementEngine.linearRelativeToHlg(linear.coerceAtLeast(0f).toDouble()).toFloat()
             TransferFunction.LOG_UNSUPPORTED -> ColorMath.linearToSrgb(c)
         }
     }
@@ -182,6 +184,8 @@ object ColorSpaceConverter {
             TransferFunction.GAMMA_2_2 -> c.pow(ADOBE_GAMMA)
             TransferFunction.GAMMA_1_8 -> proPhotoToLinear(c)
             TransferFunction.LINEAR -> c
+            TransferFunction.PQ_ST2084 -> com.example.hdr.ColorManagementEngine.pqToLinearRelative(c.toDouble()).toFloat()
+            TransferFunction.HLG -> com.example.hdr.ColorManagementEngine.hlgToLinearRelative(c.toDouble()).toFloat()
             TransferFunction.LOG_UNSUPPORTED -> ColorMath.srgbToLinear(c)
         }
     }

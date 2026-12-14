@@ -27,7 +27,15 @@ enum class ExportFormat(
         extension = "jpg",
         isLossless = false,
         supportsExifPreservation = true,
-        metadataNotePt = "8 bits/canal • Suporta preservação de metadados EXIF e remoção seletiva de GPS."
+        metadataNotePt = "8 bits/canal • Suporta EXIF, remoção seletiva de GPS e incorporação de perfil ICC (sRGB / Display P3 / Adobe RGB)."
+    ),
+    ULTRA_HDR_JPEG(
+        label = "JPEG Ultra HDR",
+        mimeType = "image/jpeg",
+        extension = "jpg",
+        isLossless = false,
+        supportsExifPreservation = true,
+        metadataNotePt = "Ultra HDR v1.0 (base SDR compatível + gain map HDR regenerado + XMP/MPF) • Exibe HDR em dispositivos compatíveis e SDR nos demais."
     ),
     PNG(
         label = "PNG 8-bit",
@@ -43,7 +51,7 @@ enum class ExportFormat(
         extension = "png",
         isLossless = true,
         supportsExifPreservation = false,
-        metadataNotePt = "16 bits/canal reais (48-bit RGB sem perdas) direto do pipeline float 32-bit; ideal para RAW/DNG.",
+        metadataNotePt = "16 bits/canal reais (48-bit RGB sem perdas) com suporte a perfil ICC incorporado (sRGB, Display P3, Adobe RGB, ProPhoto, Rec.2020).",
         isHighBitDepth16 = true
     ),
     TIFF_16BIT(
@@ -52,7 +60,7 @@ enum class ExportFormat(
         extension = "tif",
         isLossless = true,
         supportsExifPreservation = false,
-        metadataNotePt = "16 bits/canal reais sem compressão (Baseline TIFF RGB); máximo volume de dados tonais para pós-produção.",
+        metadataNotePt = "16 bits/canal reais sem compressão (Baseline TIFF RGB) com perfil ICC incorporado para pós-produção.",
         isHighBitDepth16 = true
     ),
     WEBP(
@@ -70,7 +78,21 @@ enum class ExportFormat(
         isLossless = true,
         supportsExifPreservation = false,
         metadataNotePt = "8 bits/canal sem perdas (API 30+); metadados EXIF/GPS não são gravados pelo codificador Android."
-    )
+    );
+
+    /** Returns color spaces legitimately supported by this encoder (never offers incompatible profiles). */
+    fun supportedOutputColorSpaces(): List<HdrColorSpace> = when (this) {
+        JPEG -> listOf(HdrColorSpace.SRGB, HdrColorSpace.DISPLAY_P3, HdrColorSpace.ADOBE_RGB)
+        ULTRA_HDR_JPEG -> listOf(HdrColorSpace.SRGB, HdrColorSpace.DISPLAY_P3)
+        PNG_16BIT, TIFF_16BIT -> listOf(
+            HdrColorSpace.SRGB,
+            HdrColorSpace.DISPLAY_P3,
+            HdrColorSpace.ADOBE_RGB,
+            HdrColorSpace.PROPHOTO_RGB,
+            HdrColorSpace.REC_2020
+        )
+        PNG, WEBP, WEBP_LOSSLESS -> listOf(HdrColorSpace.SRGB)
+    }
 }
 
 enum class ResolutionPreset(val labelPt: String, val maxLongEdgePx: Int?) {
@@ -97,7 +119,10 @@ data class ExportSettings(
     val preserveExif: Boolean = true,
     val stripGps: Boolean = true,
     val watermarkText: String = "",
-    val useSrgb: Boolean = true
+    val useSrgb: Boolean = true,
+    val outputColorSpace: HdrColorSpace = HdrColorSpace.SRGB,
+    val embedIccProfile: Boolean = true,
+    val gamutMappingIntent: GamutMappingIntent = GamutMappingIntent.HUE_PRESERVING_GAMUT
 )
 
 data class ApplicationPreferences(

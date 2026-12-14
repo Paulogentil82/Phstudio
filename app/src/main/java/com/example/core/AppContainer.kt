@@ -38,6 +38,7 @@ class AppContainer(context: Context) {
     val restorationAssetStore = RestorationAssetStore(appContext)
     val restorationEngine = ImageRestorationEngine(restorationAssetStore, aiMaskStore)
     val lensProfileRepository = LensProfileRepository(appContext)
+    val hdrAssetStore = com.example.hdr.HdrAssetStore(appContext, serializer.moshiInstance)
     val engine = ImageProcessingEngine(
         lutEngine = lutEngine,
         aiMaskResolver = aiMaskStore,
@@ -52,7 +53,8 @@ class AppContainer(context: Context) {
         albumDao = database.albumDao(),
         versionDao = database.projectVersionDao(),
         serializer = serializer,
-        engine = engine
+        engine = engine,
+        hdrAssetStore = hdrAssetStore
     )
     val presetRepository = PresetRepository(
         presetDao = database.presetDao(),
@@ -71,7 +73,7 @@ class AppContainer(context: Context) {
         presetRepository = presetRepository,
         lutRepository = lutRepository
     )
-    val imageExporter = ImageExporter(appContext, engine)
+    val imageExporter = ImageExporter(appContext, engine, hdrAssetStore)
 
     private val _copiedAdjustments = MutableStateFlow<AdjustmentSettings?>(null)
     val copiedAdjustments: StateFlow<AdjustmentSettings?> = _copiedAdjustments.asStateFlow()

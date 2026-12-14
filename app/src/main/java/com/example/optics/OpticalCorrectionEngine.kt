@@ -42,17 +42,18 @@ object OpticalMemoryEstimator {
     }
 
     /**
-     * Checks that allocating the destination buffer for the composed warp fits comfortably within
+     * Checks that allocating destination + per-tile scratch buffers fits comfortably within
      * remaining JVM heap (or an explicit [availableHeapOverride] for low-memory tests).
      */
     fun requireWithinMemoryBudget(
         outWidth: Int,
         outHeight: Int,
         bytesPerPixel: Int,
-        availableHeapOverride: Long? = null
+        availableHeapOverride: Long? = null,
+        extraWorkingBytes: Long = 0L
     ) {
         validateDimensions(outWidth, outHeight)
-        val required = outWidth.toLong() * outHeight.toLong() * bytesPerPixel.toLong()
+        val required = outWidth.toLong() * outHeight.toLong() * bytesPerPixel.toLong() + extraWorkingBytes.coerceAtLeast(0L)
         val rt = Runtime.getRuntime()
         val freeHeap = availableHeapOverride ?: (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory()))
         val safeBudget = (freeHeap * 0.78).toLong().coerceAtLeast(8L * 1024L * 1024L)
@@ -334,24 +335,31 @@ object OpticalCorrectionEngine {
 
         val outW = transform.outWidth
         val outH = transform.outHeight
+        val tileSize = OpticalMemoryEstimator.selectTileSize(outW, outH, isFloatPipeline = false)
+        // Destination bitmap + bounded tile & local source patch scratch (NO full-frame srcPixels copy)
+        val tileScratchBytes = tileSize.toLong() * tileSize.toLong() * 4L * 3L
         OpticalMemoryEstimator.requireWithinMemoryBudget(
             outWidth = outW,
             outHeight = outH,
             bytesPerPixel = 4,
-            availableHeapOverride = availableHeapOverride
+            availableHeapOverride = availableHeapOverride,
+            extraWorkingBytes = tileScratchBytes
         )
 
         val srcW = source.width
         val srcH = source.height
-        val srcPixels = IntArray(srcW * srcH)
-        source.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+        val kernelPad = when (quality) {
+            OpticalResamplingQuality.BILINEAR_FAST -> 2
+            OpticalResamplingQuality.BICUBIC_REFINED -> 3
+            OpticalResamplingQuality.LANCZOS_EXPORT -> 4
+        }
 
         val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val tileSize = OpticalMemoryEstimator.selectTileSize(outW, outH, isFloatPipeline = false)
         val totalTiles = ((outW + tileSize - 1) / tileSize) * ((outH + tileSize - 1) / tileSize)
         var doneTiles = 0
 
         val tileBuf = IntArray(tileSize * tileSize)
+        var patchBuf = IntArray(0)
         val rgbCoords = FloatArray(6)
         val tmp2 = FloatArray(2)
         val rgba = FloatArray(4)
@@ -367,6 +375,44 @@ object OpticalCorrectionEngine {
                 checkCancellation()
                 val tw = min(tileSize, outW - tx)
 
+                // Compute conservative source bounding box for this tile by sampling tile perimeter + interior grid
+                var minSx = Float.POSITIVE_INFINITY
+                var minSy = Float.POSITIVE_INFINITY
+                var maxSx = Float.NEGATIVE_INFINITY
+                var maxSy = Float.NEGATIVE_INFINITY
+                val sampleSteps = 8
+                for (syi in 0..sampleSteps) {
+                    val oy = ty + (th - 1).coerceAtLeast(0) * (syi.toFloat() / sampleSteps)
+                    for (sxi in 0..sampleSteps) {
+                        val ox = tx + (tw - 1).coerceAtLeast(0) * (sxi.toFloat() / sampleSteps)
+                        if (transform.mapFinalToCanonicalRgb(ox, oy, rgbCoords, tmp2)) {
+                            val chCount = if (transform.hasTca) 3 else 1
+                            for (c in 0 until chCount) {
+                                val cx = if (transform.hasTca) rgbCoords[c * 2] else rgbCoords[2]
+                                val cy = if (transform.hasTca) rgbCoords[c * 2 + 1] else rgbCoords[3]
+                                if (cx < minSx) minSx = cx
+                                if (cx > maxSx) maxSx = cx
+                                if (cy < minSy) minSy = cy
+                                if (cy > maxSy) maxSy = cy
+                            }
+                        }
+                    }
+                }
+
+                // Expand by kernel radius + safety margin to account for nonlinear optical curvature
+                val safetyMargin = kernelPad + 8
+                val patchLeft = if (minSx.isFinite()) (kotlin.math.floor(minSx).toInt() - safetyMargin).coerceIn(0, srcW - 1) else 0
+                val patchTop = if (minSy.isFinite()) (kotlin.math.floor(minSy).toInt() - safetyMargin).coerceIn(0, srcH - 1) else 0
+                val patchRight = if (maxSx.isFinite()) (kotlin.math.ceil(maxSx).toInt() + safetyMargin).coerceIn(patchLeft + 1, srcW) else srcW
+                val patchBottom = if (maxSy.isFinite()) (kotlin.math.ceil(maxSy).toInt() + safetyMargin).coerceIn(patchTop + 1, srcH) else srcH
+                val patchW = (patchRight - patchLeft).coerceAtLeast(1)
+                val patchH = (patchBottom - patchTop).coerceAtLeast(1)
+                val neededPatchPixels = patchW * patchH
+                if (patchBuf.size < neededPatchPixels) {
+                    patchBuf = IntArray(neededPatchPixels)
+                }
+                source.getPixels(patchBuf, 0, patchW, patchLeft, patchTop, patchW, patchH)
+
                 for (ly in 0 until th) {
                     val oy = (ty + ly).toFloat()
                     val rowOff = ly * tw
@@ -378,32 +424,54 @@ object OpticalCorrectionEngine {
                             continue
                         }
                         if (!transform.hasTca) {
-                            val inside = ImageResampler.sampleArgb(
-                                srcPixels, srcW, srcH, rgbCoords[2], rgbCoords[3], quality, rgba, clampEdge
-                            )
-                            tileBuf[rowOff + lx] = if (inside) {
-                                packArgb(rgba[0], rgba[1], rgba[2], rgba[3])
-                            } else {
-                                Color.BLACK
-                            }
-                        } else {
-                            // Independent R, G, B sampling in ONE pass for zero double resampling
-                            val inG = ImageResampler.sampleArgb(
-                                srcPixels, srcW, srcH, rgbCoords[2], rgbCoords[3], quality, rgba, clampEdge
-                            )
-                            if (!inG) {
+                            val gx = rgbCoords[2]
+                            val gy = rgbCoords[3]
+                            if (gx < -0.5f || gy < -0.5f || gx > srcW - 0.5f || gy > srcH - 0.5f) {
                                 tileBuf[rowOff + lx] = Color.BLACK
                             } else {
-                                val inR = ImageResampler.sampleArgb(
-                                    srcPixels, srcW, srcH, rgbCoords[0], rgbCoords[1], quality, rgbaR, clampToEdge = true
+                                val lxSrc = (gx - patchLeft).coerceIn(0f, (patchW - 1).toFloat())
+                                val lySrc = (gy - patchTop).coerceIn(0f, (patchH - 1).toFloat())
+                                val inside = ImageResampler.sampleArgb(
+                                    patchBuf, patchW, patchH, lxSrc, lySrc, quality, rgba, clampEdge
                                 )
-                                val inB = ImageResampler.sampleArgb(
-                                    srcPixels, srcW, srcH, rgbCoords[4], rgbCoords[5], quality, rgbaB, clampToEdge = true
+                                tileBuf[rowOff + lx] = if (inside) {
+                                    packArgb(rgba[0], rgba[1], rgba[2], rgba[3])
+                                } else {
+                                    Color.BLACK
+                                }
+                            }
+                        } else {
+                            val gx = rgbCoords[2]
+                            val gy = rgbCoords[3]
+                            if (gx < -0.5f || gy < -0.5f || gx > srcW - 0.5f || gy > srcH - 0.5f) {
+                                tileBuf[rowOff + lx] = Color.BLACK
+                            } else {
+                                val inG = ImageResampler.sampleArgb(
+                                    patchBuf, patchW, patchH,
+                                    (gx - patchLeft).coerceIn(0f, (patchW - 1).toFloat()),
+                                    (gy - patchTop).coerceIn(0f, (patchH - 1).toFloat()),
+                                    quality, rgba, clampToEdge = true
                                 )
-                                val r = if (inR) rgbaR[0] else rgba[0]
-                                val g = rgba[1]
-                                val b = if (inB) rgbaB[2] else rgba[2]
-                                tileBuf[rowOff + lx] = packArgb(r, g, b, rgba[3])
+                                if (!inG) {
+                                    tileBuf[rowOff + lx] = Color.BLACK
+                                } else {
+                                    val inR = ImageResampler.sampleArgb(
+                                        patchBuf, patchW, patchH,
+                                        (rgbCoords[0] - patchLeft).coerceIn(0f, (patchW - 1).toFloat()),
+                                        (rgbCoords[1] - patchTop).coerceIn(0f, (patchH - 1).toFloat()),
+                                        quality, rgbaR, clampToEdge = true
+                                    )
+                                    val inB = ImageResampler.sampleArgb(
+                                        patchBuf, patchW, patchH,
+                                        (rgbCoords[4] - patchLeft).coerceIn(0f, (patchW - 1).toFloat()),
+                                        (rgbCoords[5] - patchTop).coerceIn(0f, (patchH - 1).toFloat()),
+                                        quality, rgbaB, clampToEdge = true
+                                    )
+                                    val r = if (inR) rgbaR[0] else rgba[0]
+                                    val g = rgba[1]
+                                    val b = if (inB) rgbaB[2] else rgba[2]
+                                    tileBuf[rowOff + lx] = packArgb(r, g, b, rgba[3])
+                                }
                             }
                         }
                     }
@@ -430,6 +498,7 @@ object OpticalCorrectionEngine {
         crop: CropSettings,
         quality: OpticalResamplingQuality = OpticalResamplingQuality.LANCZOS_EXPORT,
         availableHeapOverride: Long? = null,
+        allowExtendedRange: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): FloatRgbBuffer {
         val ctx = coroutineContext
@@ -440,6 +509,7 @@ object OpticalCorrectionEngine {
             crop = crop,
             quality = quality,
             availableHeapOverride = availableHeapOverride,
+            allowExtendedRange = allowExtendedRange,
             checkCancellation = { ctx.ensureActive() },
             onProgress = onProgress
         )
@@ -453,6 +523,7 @@ object OpticalCorrectionEngine {
         quality: OpticalResamplingQuality = OpticalResamplingQuality.LANCZOS_EXPORT,
         availableHeapOverride: Long? = null,
         tileSizeOverride: Int? = null,
+        allowExtendedRange: Boolean = false,
         checkCancellation: () -> Unit = {},
         onProgress: ((Float) -> Unit)? = null
     ): FloatRgbBuffer {
@@ -484,6 +555,7 @@ object OpticalCorrectionEngine {
         val sampleRgb = FloatArray(3)
         val srcW = source.width
         val srcH = source.height
+        val upperClamp = if (allowExtendedRange) Float.MAX_VALUE else 1f
 
         var ty = 0
         while (ty < outH) {
@@ -509,9 +581,9 @@ object OpticalCorrectionEngine {
                                 source, rgbCoords[2], rgbCoords[3], quality, sampleRgb, clampToEdge = false
                             )
                             if (inside) {
-                                outR[idx] = sampleRgb[0].coerceIn(0f, 1f)
-                                outG[idx] = sampleRgb[1].coerceIn(0f, 1f)
-                                outB[idx] = sampleRgb[2].coerceIn(0f, 1f)
+                                outR[idx] = sampleRgb[0].coerceIn(0f, upperClamp)
+                                outG[idx] = sampleRgb[1].coerceIn(0f, upperClamp)
+                                outB[idx] = sampleRgb[2].coerceIn(0f, upperClamp)
                             }
                         } else {
                             val gx = rgbCoords[2]
@@ -521,13 +593,13 @@ object OpticalCorrectionEngine {
                             } else {
                                 outR[idx] = ImageResampler.sampleChannel(
                                     source.r, srcW, srcH, rgbCoords[0], rgbCoords[1], quality, clampToEdge = true
-                                ).coerceIn(0f, 1f)
+                                ).coerceIn(0f, upperClamp)
                                 outG[idx] = ImageResampler.sampleChannel(
                                     source.g, srcW, srcH, gx, gy, quality, clampToEdge = true
-                                ).coerceIn(0f, 1f)
+                                ).coerceIn(0f, upperClamp)
                                 outB[idx] = ImageResampler.sampleChannel(
                                     source.b, srcW, srcH, rgbCoords[4], rgbCoords[5], quality, clampToEdge = true
-                                ).coerceIn(0f, 1f)
+                                ).coerceIn(0f, upperClamp)
                             }
                         }
                     }
@@ -539,7 +611,16 @@ object OpticalCorrectionEngine {
             ty += tileSize
         }
 
-        return FloatRgbBuffer(outW, outH, outR, outG, outB)
+        return FloatRgbBuffer(
+            width = outW,
+            height = outH,
+            r = outR,
+            g = outG,
+            b = outB,
+            sourceBitDepth = source.sourceBitDepth,
+            isSceneLinear = source.isSceneLinear,
+            workingColorSpace = source.workingColorSpace
+        )
     }
 
     private fun packArgb(r: Float, g: Float, b: Float, a: Float): Int {

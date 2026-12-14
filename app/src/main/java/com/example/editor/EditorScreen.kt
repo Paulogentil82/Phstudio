@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Deblur
 import androidx.compose.material.icons.filled.FilterVintage
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.IosShare
@@ -168,6 +169,23 @@ fun EditorScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Dynamically enable window COLOR_MODE_HDR only when HDR editing + HDR native preview is active,
+    // and always restore COLOR_MODE_DEFAULT when leaving HDR mode or closing the editor.
+    val wantWindowHdr = uiState.isHdrActive &&
+        uiState.adjustments.hdr.previewMode == com.example.domain.model.HdrPreviewMode.HDR_ACTIVE &&
+        uiState.hdrDisplayReport?.isHdrCapable == true
+    DisposableEffect(context, wantWindowHdr) {
+        val activity = context as? android.app.Activity
+        if (activity != null) {
+            com.example.hdr.HdrDisplayCapabilities.applyWindowHdrColorMode(activity, wantWindowHdr)
+        }
+        onDispose {
+            if (activity != null) {
+                com.example.hdr.HdrDisplayCapabilities.applyWindowHdrColorMode(activity, false)
+            }
+        }
     }
 
     fun exitEditor() {
@@ -465,6 +483,23 @@ fun EditorScreen(
                                         it.copy(rawDevelopment = RawDevelopmentSettings())
                                     }
                                 }
+                            )
+                            EditorToolCategory.HDR -> HdrToolPanel(
+                                hdr = uiState.adjustments.hdr,
+                                hdrMetadata = uiState.hdrMetadata,
+                                displayReport = uiState.hdrDisplayReport,
+                                hdrHistogram = uiState.hdrHistogram,
+                                softProofStats = uiState.softProofingStats,
+                                isRawProject = uiState.isRawProject,
+                                hapticsEnabled = uiState.hapticFeedbackEnabled,
+                                onInteractive = { nextHdr ->
+                                    editorViewModel.updateAdjustmentsInteractive { it.copy(hdr = nextHdr) }
+                                },
+                                onCommit = { label -> editorViewModel.commitAdjustment(label) },
+                                onCommitChange = { label, nextHdr ->
+                                    editorViewModel.commitAdjustment(label) { it.copy(hdr = nextHdr) }
+                                },
+                                onResetHdr = { editorViewModel.resetHdrSettings() }
                             )
                             EditorToolCategory.PRESETS -> PresetsToolPanel(
                                 uiState = uiState,
@@ -801,6 +836,7 @@ fun EditorScreen(
 private fun toolIcon(tool: EditorToolCategory): ImageVector = when (tool) {
     EditorToolCategory.AUTO -> Icons.Default.AutoAwesome
     EditorToolCategory.RAW -> Icons.Default.Camera
+    EditorToolCategory.HDR -> Icons.Default.HdrOn
     EditorToolCategory.PRESETS -> Icons.Default.FilterVintage
     EditorToolCategory.LUTS -> Icons.Default.Tonality
     EditorToolCategory.LIGHT -> Icons.Default.WbSunny

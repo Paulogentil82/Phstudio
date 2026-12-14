@@ -10,9 +10,11 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 
 class AdjustmentJsonSerializer {
 
-    private val moshi: Moshi = Moshi.Builder()
+    internal val moshiInstance: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
         .build()
+
+    private val moshi: Moshi get() = moshiInstance
 
     private val adjustmentAdapter = moshi.adapter(AdjustmentSettings::class.java)
     private val historyAdapter = moshi.adapter(EditHistory::class.java)

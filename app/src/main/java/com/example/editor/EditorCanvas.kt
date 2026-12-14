@@ -505,12 +505,22 @@ fun EditorCanvas(
         }
 
         if (uiState.showHistogram && !uiState.isFullScreen) {
-            HistogramOverlay(
-                histogram = uiState.histogram,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
-            )
+            val hdrHist = uiState.hdrHistogram
+            if (uiState.isHdrActive && hdrHist != null) {
+                HdrHistogramOverlay(
+                    hdrHistogram = hdrHist,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                )
+            } else {
+                HistogramOverlay(
+                    histogram = uiState.histogram,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                )
+            }
         }
 
         if (zoom > 1.05f && !isCropMode) {
@@ -538,6 +548,42 @@ fun EditorCanvas(
                     .padding(12.dp)
                     .size(18.dp)
             )
+        } else if (!uiState.isFullScreen && (uiState.isHdrActive || uiState.hdrMetadata?.isUltraHdr == true || uiState.hdrMetadata?.detectedColorSpace?.isWideGamut == true)) {
+            val badgeText = buildString {
+                when {
+                    uiState.hdrMetadata?.isUltraHdr == true -> append("Ultra HDR")
+                    uiState.hdrMetadata?.sourceKind == com.example.domain.model.HdrSourceKind.HDR_MERGED_RADIANCE -> append("HDR Mesclado")
+                    uiState.isHdrActive -> append(uiState.adjustments.hdr.mode.labelPt)
+                    else -> append("Ampla gama")
+                }
+                if (uiState.isRawProject) append(" • RAW")
+                uiState.hdrDisplayReport?.let { rep ->
+                    append(" • ")
+                    append(rep.status.labelPt)
+                }
+                if (uiState.adjustments.hdr.softProofing.enabled) {
+                    append(" • Prova: ${uiState.adjustments.hdr.softProofing.targetColorSpace.labelPt}")
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.76f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .testTag("editor_hdr_pipeline_badge")
+            ) {
+                Text(
+                    text = badgeText,
+                    style = NumericReadoutStyle,
+                    color = if (uiState.hdrDisplayReport?.status == com.example.domain.model.HdrDisplayStatus.HDR_ACTIVE) {
+                        Color(0xFF4ADE80)
+                    } else {
+                        Color(0xFF38BDF8)
+                    }
+                )
+            }
         } else if (uiState.isRawProject && !uiState.isFullScreen) {
             Box(
                 modifier = Modifier

@@ -28,6 +28,8 @@ object Png16BitEncoder {
         output: OutputStream,
         compressionLevel: Int = Deflater.DEFAULT_COMPRESSION,
         includeSrgbChunk: Boolean = true,
+        iccProfile: ByteArray? = null,
+        iccProfileName: String = "PH Studio ICC",
         checkCancellation: () -> Unit = {}
     ) {
         val w = buffer.width
@@ -49,12 +51,30 @@ object Png16BitEncoder {
         ihdr[12] = 0
         writeChunk(bos, "IHDR", ihdr, 0, ihdr.size)
 
-        if (includeSrgbChunk) {
+        if (iccProfile != null && iccProfile.size >= 128) {
+            // RFC 2083 iCCP chunk: profile name (1..79 Latin-1) + null + compression method (0=zlib) + compressed ICC
+            val safeName = iccProfileName.take(70).ifBlank { "PH Studio ICC" }
+            val iccpPayload = ByteArrayOutputStream()
+            iccpPayload.write(safeName.toByteArray(Charsets.ISO_8859_1))
+            iccpPayload.write(0) // null terminator
+            iccpPayload.write(0) // zlib deflate compression method
+            val iccDeflater = Deflater(Deflater.DEFAULT_COMPRESSION)
+            try {
+                DeflaterOutputStream(iccpPayload, iccDeflater).use { zos ->
+                    zos.write(iccProfile)
+                    zos.finish()
+                }
+            } finally {
+                iccDeflater.end()
+            }
+            val iccpBytes = iccpPayload.toByteArray()
+            writeChunk(bos, "iCCP", iccpBytes, 0, iccpBytes.size)
+        } else if (includeSrgbChunk) {
             // Rendering intent 0 = Perceptual
             writeChunk(bos, "sRGB", byteArrayOf(0), 0, 1)
         }
 
-        val softwareBytes = "Software\u0000PH Studio Android 1.6".toByteArray(Charsets.ISO_8859_1)
+        val softwareBytes = "Software\u0000PH Studio Android 1.7".toByteArray(Charsets.ISO_8859_1)
         writeChunk(bos, "tEXt", softwareBytes, 0, softwareBytes.size)
 
         // Stream filtered 16-bit RGB scanlines through zlib Deflater into 64 KB IDAT chunks
@@ -105,10 +125,11 @@ object Png16BitEncoder {
 
     fun encodeToByteArray(
         buffer: FloatRgbBuffer,
-        compressionLevel: Int = Deflater.DEFAULT_COMPRESSION
+        compressionLevel: Int = Deflater.DEFAULT_COMPRESSION,
+        iccProfile: ByteArray? = null
     ): ByteArray {
         val baos = ByteArrayOutputStream()
-        encode(buffer, baos, compressionLevel)
+        encode(buffer, baos, compressionLevel, iccProfile = iccProfile)
         return baos.toByteArray()
     }
 

@@ -100,6 +100,9 @@ interface ProjectVersionDao {
     @Query("SELECT * FROM project_versions WHERE projectId = :projectId ORDER BY createdAt DESC")
     fun observeVersionsForProject(projectId: String): Flow<List<ProjectVersionEntity>>
 
+    @Query("SELECT * FROM project_versions WHERE projectId = :projectId ORDER BY createdAt DESC")
+    suspend fun getVersionsForProjectOnce(projectId: String): List<ProjectVersionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertVersion(version: ProjectVersionEntity)
 

@@ -77,6 +77,14 @@ fun SettingsScreen(
     var aiMaskCacheBytes by remember { mutableLongStateOf(container.aiMaskStore.getTotalDiskUsageBytes()) }
     var restorationBytes by remember { mutableLongStateOf(container.restorationAssetStore.getTotalDiskUsageBytes()) }
     var restorationCount by remember { mutableIntStateOf(container.restorationAssetStore.getStoredAssetCount()) }
+    var hdrAssetBytes by remember { mutableLongStateOf(container.hdrAssetStore.totalDiskUsageBytes()) }
+    val displayHdrReport = remember(context) {
+        com.example.hdr.HdrDisplayCapabilities.query(
+            context = context,
+            isHdrEditingActive = true,
+            previewMode = com.example.domain.model.HdrPreviewMode.HDR_ACTIVE
+        )
+    }
     var aiCapabilities by remember { mutableStateOf(container.aiSegmentationEngine.getModelCapabilitiesStatus()) }
     var isRefreshingAi by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
@@ -194,9 +202,15 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Pipeline RAW/DNG em ponto flutuante 32-bit linear (Bayer CFA e Linear DNG) com espaços ProPhoto RGB, Display P3, Adobe RGB e sRGB Linear, perfis independentes de entrada/saída de LUTs e exportação real em PNG 16-bit e TIFF 16-bit.",
+                        text = "Pipeline RAW/DNG e HDR em ponto flutuante 32-bit linear (Bayer CFA, Linear DNG, Ultra HDR e Mesclagem HDR) com espaços ProPhoto RGB, Display P3, Adobe RGB, Rec.2020 e sRGB Linear, perfis ICC v2/v4 embutidos e exportação real em JPEG Ultra HDR, PNG 16-bit e TIFF 16-bit.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Tela HDR & Ampla Gama: ${displayHdrReport.status.labelPt} — ${displayHdrReport.summaryPt}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -213,12 +227,12 @@ fun SettingsScreen(
                 val customCount = allLensProfiles.count { !it.isBuiltIn }
                 SettingsSection(title = stringResource(R.string.settings_optics_section)) {
                     Text(
-                        text = "Base local Lensfun (CC-BY-SA-3.0): $builtInCount perfis integrados • $customCount personalizados",
+                        text = "Perfis ópticos locais (esquema XML Lensfun v2): $builtInCount de referência • $customCount personalizados",
                         style = MaterialTheme.typography.labelLarge
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Modelos matemáticos: Brown-Conrady, Lensfun Poly3/Poly5/PTLens e Divisão. Reamostragem em passagem única (Bilinear, Bicúbica Catmull-Rom e Lanczos-3 em exportação) com prevenção automática de dupla correção para smartphones e DNG.",
+                        text = "Os perfis integrados são aproximações ópticas de referência empacotadas no esquema Lensfun v2 (não calibradas individualmente por banco óptico). Você pode importar arquivos XML oficiais do Lensfun ou criar calibrações personalizadas.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -509,6 +523,34 @@ fun SettingsScreen(
                                 onShowMessage(context.getString(R.string.msg_cache_cleared))
                             }
                         }) {
+                            Text("Limpar")
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val hdrMbText = String.format("%.2f MB", hdrAssetBytes / (1024f * 1024f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Ativos HDR lineares órfãos", style = MaterialTheme.typography.bodyLarge)
+                            Text("Espaço HDR local: $hdrMbText (projetos ativos protegidos)", style = NumericReadoutStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val refs = container.projectRepository.collectAllReferencedHdrAssetIds()
+                                    val removed = container.hdrAssetStore.pruneOrphanedAssets(refs)
+                                    hdrAssetBytes = container.hdrAssetStore.totalDiskUsageBytes()
+                                    onShowMessage(
+                                        if (removed > 0) "$removed ativo(s) HDR órfão(s) removido(s)."
+                                        else "Nenhum ativo HDR órfão encontrado."
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_prune_hdr_assets_btn")
+                        ) {
                             Text("Limpar")
                         }
                     }

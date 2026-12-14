@@ -16,11 +16,14 @@ object Tiff16BitEncoder {
     private const val TYPE_ASCII = 2
     private const val TYPE_SHORT = 3
     private const val TYPE_LONG = 4
+    private const val TYPE_UNDEFINED = 7
+    private const val TAG_ICC_PROFILE = 34675
 
     fun encode(
         buffer: FloatRgbBuffer,
         output: OutputStream,
-        software: String = "PH Studio Android 1.6",
+        software: String = "PH Studio Android 1.7",
+        iccProfile: ByteArray? = null,
         checkCancellation: () -> Unit = {}
     ) {
         val w = buffer.width
@@ -33,21 +36,19 @@ object Tiff16BitEncoder {
         }
         val stripByteCounts = stripByteCountsLong.toInt()
 
+        val hasIcc = iccProfile != null && iccProfile.size >= 128
+        val iccPaddedLen = if (hasIcc) ((iccProfile!!.size + 1) and 1.inv()) else 0
+
         val softwareBytes = (software + "\u0000").toByteArray(Charsets.US_ASCII)
         val softwarePaddedLen = (softwareBytes.size + 1) and 1.inv()
 
-        // Layout:
-        // [0..7]   TIFF header ("II", 42, ifdOffset=8)
-        // [8..]    IFD0: count(2) + 11 entries * 12 bytes (132) + nextIfdOffset(4) = 138 bytes -> end = 146
-        // [146..151] BitsPerSample: 3 * SHORT (6 bytes)
-        // [152..]  Software ASCII (softwarePaddedLen bytes)
-        // [pixelOffset..] Uncompressed 16-bit RGB chunky pixels (w * h * 6 bytes)
         val ifdOffset = 8
-        val entryCount = 11
+        val entryCount = if (hasIcc) 12 else 11
         val ifdSize = 2 + entryCount * 12 + 4
-        val bpsOffset = ifdOffset + ifdSize // 146
-        val softwareOffset = bpsOffset + 6  // 152
-        val pixelOffset = softwareOffset + softwarePaddedLen
+        val bpsOffset = ifdOffset + ifdSize
+        val softwareOffset = bpsOffset + 6
+        val iccOffset = softwareOffset + softwarePaddedLen
+        val pixelOffset = iccOffset + iccPaddedLen
 
         val bos = BufferedOutputStream(output, 65536)
 
@@ -74,6 +75,9 @@ object Tiff16BitEncoder {
         pos = putEntry(ifd, pos, 279, TYPE_LONG, 1, stripByteCounts)      // StripByteCounts
         pos = putEntry(ifd, pos, 284, TYPE_SHORT, 1, 1)                   // PlanarConfiguration = Chunky
         pos = putEntry(ifd, pos, 305, TYPE_ASCII, softwareBytes.size, softwareOffset) // Software
+        if (hasIcc) {
+            pos = putEntry(ifd, pos, TAG_ICC_PROFILE, TYPE_UNDEFINED, iccProfile!!.size, iccOffset)
+        }
         putLe32(ifd, pos, 0) // next IFD offset = 0
         bos.write(ifd)
 
@@ -88,6 +92,14 @@ object Tiff16BitEncoder {
         bos.write(softwareBytes)
         if (softwarePaddedLen > softwareBytes.size) {
             bos.write(0)
+        }
+
+        // Optional ICC profile bytes (padded to even byte boundary)
+        if (hasIcc) {
+            bos.write(iccProfile!!)
+            if (iccPaddedLen > iccProfile.size) {
+                bos.write(0)
+            }
         }
 
         // Stream 16-bit little-endian RGB rows directly from FloatRgbBuffer
@@ -113,9 +125,9 @@ object Tiff16BitEncoder {
         bos.flush()
     }
 
-    fun encodeToByteArray(buffer: FloatRgbBuffer): ByteArray {
+    fun encodeToByteArray(buffer: FloatRgbBuffer, iccProfile: ByteArray? = null): ByteArray {
         val baos = ByteArrayOutputStream()
-        encode(buffer, baos)
+        encode(buffer, baos, iccProfile = iccProfile)
         return baos.toByteArray()
     }
 

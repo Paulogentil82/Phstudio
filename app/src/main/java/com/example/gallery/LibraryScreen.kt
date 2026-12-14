@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
@@ -102,6 +103,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val hdrMergeState by viewModel.hdrMergeState.collectAsStateWithLifecycle()
     val copiedAdjustments by viewModel.copiedAdjustments.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -110,6 +112,7 @@ fun LibraryScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showBatchDialog by remember { mutableStateOf(false) }
     var showAddToAlbumDialog by remember { mutableStateOf(false) }
+    var showHdrMergeDialog by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
@@ -291,6 +294,19 @@ fun LibraryScreen(
                         modifier = Modifier.testTag("library_camera_button")
                     ) {
                         Icon(Icons.Default.CameraAlt, contentDescription = stringResource(R.string.library_capture_photo))
+                    }
+                    IconButton(
+                        onClick = {
+                            viewModel.resetHdrMerge()
+                            showHdrMergeDialog = true
+                        },
+                        modifier = Modifier.testTag("library_hdr_merge_button")
+                    ) {
+                        Icon(
+                            Icons.Default.HdrOn,
+                            contentDescription = stringResource(R.string.hdr_merge_title),
+                            tint = Color(0xFF38BDF8)
+                        )
                     }
                     IconButton(
                         onClick = { rawDocumentPicker.launch(arrayOf("*/*")) },
@@ -533,6 +549,26 @@ fun LibraryScreen(
             onDismiss = { showAddToAlbumDialog = false }
         )
     }
+
+    if (showHdrMergeDialog) {
+        HdrMergeDialog(
+            state = hdrMergeState,
+            onSelectUris = { viewModel.selectHdrMergeUris(it) },
+            onUpdateSettings = { viewModel.updateHdrMergeSettings(it) },
+            onUpdateProjectName = { viewModel.updateHdrMergeProjectName(it) },
+            onRunMerge = { viewModel.runHdrMerge() },
+            onCancelMerge = { viewModel.cancelHdrMerge() },
+            onSaveProject = { onCreated -> viewModel.saveHdrMergeProject(onCreated) },
+            onOpenCreatedProject = { newId ->
+                showHdrMergeDialog = false
+                onOpenEditor(newId)
+            },
+            onDismiss = {
+                viewModel.resetHdrMerge()
+                showHdrMergeDialog = false
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -617,6 +653,23 @@ fun PhotoGridCell(
                         text = badgeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.Black
+                    )
+                }
+            }
+            val hdrMeta = project.original.hdrMetadata
+            if (hdrMeta?.isUltraHdr == true ||
+                hdrMeta?.sourceKind == com.example.domain.model.HdrSourceKind.HDR_MERGED_RADIANCE ||
+                !project.adjustments.hdr.hdrAssetId.isNullOrBlank()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xD90284C7), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (hdrMeta?.isUltraHdr == true) "Ultra HDR" else "HDR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White
                     )
                 }
             }

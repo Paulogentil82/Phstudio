@@ -17,15 +17,16 @@ enum class TransferFunction(
     GAMMA_2_2("Gama 2.2 (Adobe RGB)", "γ 2.2", true),
     GAMMA_1_8("Gama 1.8 (ROMM / ProPhoto)", "γ 1.8", true),
     LINEAR("Cena Linear (γ 1.0)", "Linear", true),
+    PQ_ST2084("PQ (SMPTE ST 2084)", "PQ", true),
+    HLG("HLG (ITU-R BT.2100)", "HLG", true),
     LOG_UNSUPPORTED("Curva Log (Não suportada)", "Log", false)
 }
 
 /**
- * Extensible color profile model for PH Studio 1.2 / 1.3+.
+ * Extensible color profile model for PH Studio 1.2 / 1.3 / 1.7+.
  *
  * Processing status is explicitly encoded via [isSupportedForProcessing] so unsupported
- * encodings (camera Log curves, future HDR PQ/HLG) are never silently misprocessed or
- * falsely advertised as complete.
+ * encodings (proprietary camera Log curves) are never silently misprocessed.
  */
 @JsonClass(generateAdapter = false)
 enum class ColorProfile(
@@ -70,6 +71,13 @@ enum class ColorProfile(
         defaultTransferFunction = TransferFunction.GAMMA_1_8,
         transferSummaryPt = "Gamut amplo ProPhoto/ROMM RGB adaptado via Bradford D50↔D65 com curva gama 1.8."
     ),
+    REC_2020(
+        labelPt = "Rec.2020 / BT.2020 (Ampla Gama)",
+        shortLabel = "Rec.2020",
+        isSupportedForProcessing = true,
+        defaultTransferFunction = TransferFunction.BT_709,
+        transferSummaryPt = "Primárias ITU-R BT.2020 convertidas em precisão float via matriz linear XYZ D65."
+    ),
     LINEAR_RGB(
         labelPt = "RGB Linear (Cena Linear)",
         shortLabel = "Linear",
@@ -92,11 +100,11 @@ enum class ColorProfile(
         transferSummaryPt = "Perfis de câmera DNG são aplicados no motor de revelação RAW antes dos LUTs criativos."
     ),
     FUTURE_HDR(
-        labelPt = "HDR PQ / HLG (Planejado)",
+        labelPt = "HDR PQ / HLG (Use o painel HDR)",
         shortLabel = "HDR",
         isSupportedForProcessing = false,
-        defaultTransferFunction = TransferFunction.LOG_UNSUPPORTED,
-        transferSummaryPt = "Reservado para fluxo futuro de grande alcance dinâmico (10-bit/HDR)."
+        defaultTransferFunction = TransferFunction.PQ_ST2084,
+        transferSummaryPt = "Processamento HDR PQ (ST 2084) e HLG (BT.2100) gerenciado pelo motor HDR de alta faixa dinâmica."
     );
 
     companion object {
@@ -106,6 +114,7 @@ enum class ColorProfile(
             DISPLAY_P3,
             ADOBE_RGB,
             PROPHOTO_RGB,
+            REC_2020,
             LINEAR_RGB,
             LOG_UNSUPPORTED
         )

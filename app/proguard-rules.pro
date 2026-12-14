@@ -1,4 +1,4 @@
-# PH Studio 1.6 — Verified R8 / ProGuard Configuration
+# PH Studio 1.7 — Verified R8 / ProGuard Configuration
 # Preserves Moshi generated adapters, Room entities/DAOs, Kotlin reflection metadata
 # needed by serialization, ML Kit offline segmentation models, and stack trace line numbers.
 
@@ -21,9 +21,12 @@
     public static ** valueOf(java.lang.String);
 }
 
-# --- PH Studio Persisted Domain, Optics, RAW & LUT Models ---
+# --- PH Studio Persisted Domain, HDR, Optics, Restoration, AI Mask, RAW & LUT Models ---
 -keep class com.example.domain.model.** { *; }
+-keep class com.example.hdr.** { *; }
 -keep class com.example.optics.** { *; }
+-keep class com.example.restoration.** { *; }
+-keep class com.example.aimask.** { *; }
 -keep class com.example.raw.** { *; }
 -keep class com.example.lut.** { *; }
 -keep class com.example.data.local.** { *; }
