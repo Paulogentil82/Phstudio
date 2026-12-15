@@ -151,10 +151,11 @@ class HdrImageBuffer(
     }
 
     /** Returns maximum relative luminance `Y` in the buffer's color space. */
-    fun maxLuminance(): Float {
+    fun maxLuminance(checkCancellation: () -> Unit = {}): Float {
         val w = ColorManagementEngine.luminanceWeights(colorSpace)
         var m = 0f
         for (i in 0 until pixelCount) {
+            if ((i and 65535) == 0) checkCancellation()
             val y = w[0] * r[i] + w[1] * g[i] + w[2] * b[i]
             if (y > m) m = y
         }
