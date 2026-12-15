@@ -46,14 +46,18 @@ internal object StreamingPngExport {
     ) {
         val transform = OpticalCorrectionEngine.prepareTransform(width, height, adjustments.optical,
             adjustments.geometry, adjustments.crop)
-        val halo = if (adjustments.optical.enabled && !adjustments.optical.defringe.isNeutral()) 4 else 0
+        val halo = requiredHalo(adjustments, width, height)
     }
 
     /** Deliberately whitelist only coordinate-independent creative stages. */
     fun supportsAdjustments(a: AdjustmentSettings): Boolean =
-        a.rawDevelopment.isNeutral() && a.effects.isNeutral() && a.detail.isNeutral() &&
+        a.rawDevelopment.isNeutral() && a.detail.isNeutral() &&
             a.masks.maxBackgroundBlurStrength() == 0f && a.masks.layers.none { it.enabled && it.type.isAiMask } &&
             a.hdr.isNeutral()
+
+    private fun requiredHalo(a: AdjustmentSettings, width: Int, height: Int): Int =
+        com.example.imageprocessing.EffectsProcessor.computeRequiredHalo(a.effects, a.detail, width, height) +
+            if (a.optical.enabled && !a.optical.defringe.isNeutral()) 4 else 0
 
     fun planOrNull(
         context: Context,
@@ -96,7 +100,7 @@ internal object StreamingPngExport {
         val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
         val workingBudget = minOf(64 * MIB, (available - 32 * MIB).coerceAtLeast(0L) / 2)
         val stripePixels = minOf(MAX_STRIPE_PIXELS, workingBudget / BYTES_PER_WORKING_PIXEL)
-        val stripeRows = minOf(height.toLong(), 256L, (stripePixels / width) - 8).toInt()
+        val stripeRows = minOf(height.toLong(), 256L, (stripePixels / width) - 2 * requiredHalo(adjustments, width, height)).toInt()
         if (stripeRows < 1) return null
         return Plan(uri, width, height, bitDepth, stripeRows, adjustments, settings.format, dimensions.width, dimensions.height, normalizedOrientation, settings.quality.coerceIn(10, 100),
             if (bitDepth == 16 && settings.embedIccProfile) com.example.hdr.IccProfileManager.generateIccProfile(HdrColorSpace.SRGB) else null)

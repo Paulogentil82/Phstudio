@@ -460,11 +460,13 @@ object DngBinaryDecoderBackend {
         val spp = p.samplesPerPixel
         val tags = p.rawIfd.tags
         fun ints(id: Int) = p.reader.readInts(tags[id])
-        if (p.compressionCode != 1 || meta.orientation != 1 || meta.bitDepth !in setOf(8, 16) ||
+        val compression = p.compressionCode
+        val predictor = ints(TAG_PREDICTOR).firstOrNull() ?: 1
+        if (compression !in setOf(1, 8, 32946) || meta.orientation != 1 || meta.bitDepth !in setOf(8, 16) ||
             meta.opticalOpcodeIds.isNotEmpty() || (meta.isLinearDng && spp != 3) ||
             (!meta.isLinearDng && spp != 1) || TAG_TILE_OFFSETS in tags ||
             (ints(0x011c).firstOrNull() ?: 1) != 1 || (ints(0x010a).firstOrNull() ?: 1) != 1 ||
-            (ints(TAG_PREDICTOR).firstOrNull() ?: 1) != 1 || ints(TAG_BITS_PER_SAMPLE).any { it != meta.bitDepth } ||
+            (predictor != 1 && (compression == 1 || predictor != 2)) || ints(TAG_BITS_PER_SAMPLE).any { it != meta.bitDepth } ||
             (meta.activeArea.isNotEmpty() && meta.activeArea != listOf(0, 0, h, w)) ||
             meta.defaultCropOrigin.any { it != 0f } ||
             (meta.defaultCropSize.isNotEmpty() && meta.defaultCropSize != listOf(w.toFloat(), h.toFloat()))) return null
@@ -475,19 +477,38 @@ object DngBinaryDecoderBackend {
         val pitch = w * spp * (meta.bitDepth / 8)
         for (i in offsets.indices) {
             val n = min(rowsPerStrip, h - i * rowsPerStrip).toLong() * pitch
-            if (offsets[i] < 0 || counts[i] < n || offsets[i].toLong() + counts[i] > bytes.size) return null
+            if (offsets[i] < 0 || counts[i] <= 0 || offsets[i].toLong() + counts[i] > bytes.size) return null
+            if (compression == 1 && counts[i] < n) return null
+            if (compression != 1 && (n > 2 * 1024 * 1024 || counts[i] > 3 * 1024 * 1024)) return null
         }
         val linearization = ints(TAG_LINEARIZATION_TABLE).takeIf { it.isNotEmpty() }
         val stripMeta = meta.copy(activeArea = emptyList(), defaultCropSize = emptyList(), defaultCropOrigin = emptyList())
+        var cachedIndex = -1
+        var cachedSamples = IntArray(0)
         return StripSource(w, h) { top, rows ->
             require(top >= 0 && top % 2 == 0 && rows > 0 && top <= h - rows && w.toLong() * rows <= 1_048_576)
             val samples = IntArray(w * rows * spp)
             for (i in 0 until rows) {
                 val y = top + i
-                val start = offsets[y / rowsPerStrip] + (y % rowsPerStrip) * pitch
-                val packed = bytes.copyOfRange(start, start + pitch)
-                val row = unpackBits(packed, 0, pitch, w * spp, meta.bitDepth, p.reader.littleEndian)
-                row.copyInto(samples, i * w * spp)
+                val stripIndex = y / rowsPerStrip
+                val rowInStrip = y % rowsPerStrip
+                if (compression == 1) {
+                    val start = offsets[stripIndex] + rowInStrip * pitch
+                    val packed = bytes.copyOfRange(start, start + pitch)
+                    val row = unpackBits(packed, 0, pitch, w * spp, meta.bitDepth, p.reader.littleEndian)
+                    row.copyInto(samples, i * w * spp)
+                } else {
+                    if (stripIndex != cachedIndex) {
+                        val start = offsets[stripIndex]
+                        val packed = bytes.copyOfRange(start, start + counts[stripIndex])
+                        val stripHeight = min(rowsPerStrip, h - stripIndex * rowsPerStrip)
+                        cachedSamples = decodeChunk(packed, 0, packed.size, w, stripHeight,
+                            spp, meta.bitDepth, compression, predictor, p.reader.littleEndian)
+                        cachedIndex = stripIndex
+                    }
+                    val start = rowInStrip * w * spp
+                    cachedSamples.copyInto(samples, i * w * spp, start, start + w * spp)
+                }
             }
             RawDecodedFrame(w, rows, spp, meta.bitDepth, meta.bayerPattern, samples, linearization, stripMeta)
         }

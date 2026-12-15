@@ -17,9 +17,9 @@ class PhStudio18OutOfCoreTest {
     @get:Rule val files = TemporaryFolder()
 
     @Test fun seekableDngRowsMatchDecoderAndDevelopedInterior() {
-        for (linear in listOf(false, true)) for (order in listOf(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN)) {
+        for (linear in listOf(false, true)) for (order in listOf(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN)) for (compression in listOf(1, 8)) {
             val bytes = DngTestFixtureBuilder.buildDngBytes(width = 41, height = 74, bitDepth = 16,
-                isLinearDng = linear, order = order)
+                isLinearDng = linear, order = order, compression = compression)
             val file = files.newFile().apply { writeBytes(bytes) }
             val full = DngBinaryDecoderBackend.decode(bytes, availableHeapOverride = 1L shl 30)
             val settings = RawDevelopmentSettings(rawColorNoiseReduction = 0f)
@@ -37,6 +37,48 @@ class PhStudio18OutOfCoreTest {
                     assertEquals(reference.g[j], developed.g[i], 0.00001f)
                     assertEquals(reference.b[j], developed.b[i], 0.00001f)
                 }
+            }
+        }
+    }
+
+    @Test fun hdrToneMappingReusesChannelsAndMatchesReferenceAcrossBands() {
+        val source = com.example.hdr.HdrImageBuffer.allocate(513, 257)
+        for (i in 0 until source.pixelCount) {
+            source.r[i] = (i % 100) / 75f
+            source.g[i] = (i % 97) / 70f
+            source.b[i] = (i % 47) / 60f
+        }
+        source.r[source.pixelCount - 1] = 10f
+        val params = com.example.hdr.HdrToneMappingParams()
+        val reference = com.example.hdr.HdrToneMappingEngine.applyToneMapping(source, params)
+        val reused = com.example.hdr.HdrToneMappingEngine.mapInBands(source, params, reuseInput = true) {}
+        assertSame(source.r, reused.r)
+        assertArrayEquals(reference.r, reused.r, 0f)
+        assertArrayEquals(reference.g, reused.g, 0f)
+        assertArrayEquals(reference.b, reused.b, 0f)
+    }
+
+    @Test fun spatialEffectsMatchFullFrameInsideHalo() {
+        val source = FloatRgbBuffer.allocate(97, 112)
+        for (i in 0 until source.pixelCount) {
+            source.r[i] = (i % 101) / 100f
+            source.g[i] = (i % 71) / 70f
+            source.b[i] = (i % 53) / 52f
+        }
+        val edits = AdjustmentSettings(effects = EffectsSettings(clarity = 32f, dehaze = 18f, grainAmount = 12f))
+        val engine = com.example.imageprocessing.ImageProcessingEngine()
+        val full = engine.processFloatBufferSync(source, edits)
+        val halo = com.example.imageprocessing.EffectsProcessor.computeRequiredHalo(
+            edits.effects, edits.detail, source.width, source.height)
+        val top = 32 - halo
+        val stripe = FloatRgbBuffer.allocate(source.width, 31 + 2 * halo)
+        for ((src, dst) in listOf(source.r to stripe.r, source.g to stripe.g, source.b to stripe.b)) {
+            src.copyInto(dst, 0, top * source.width, (top + stripe.height) * source.width)
+        }
+        val rendered = engine.processExportStripe(stripe, edits, source.height, top) {}
+        for ((a, b) in listOf(full.r to rendered.r, full.g to rendered.g, full.b to rendered.b)) {
+            for (i in halo * source.width until (halo + 31) * source.width) {
+                assertEquals(a[top * source.width + i], b[i], 0.00002f)
             }
         }
     }

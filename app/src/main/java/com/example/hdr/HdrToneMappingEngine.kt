@@ -122,11 +122,22 @@ object HdrToneMappingEngine {
         source: HdrImageBuffer,
         params: HdrToneMappingParams,
         checkCancellation: () -> Unit = {}
+    ): HdrImageBuffer = mapInBands(source, params, reuseInput = false, checkCancellation)
+
+    internal fun mapInBands(
+        source: HdrImageBuffer,
+        params: HdrToneMappingParams,
+        reuseInput: Boolean,
+        checkCancellation: () -> Unit
     ): HdrImageBuffer {
         val w = source.width
         val h = source.height
         val n = source.pixelCount
-        val out = HdrImageBuffer.allocate(
+        val out = if (reuseInput) {
+            HdrImageBuffer(w, h, source.r, source.g, source.b, source.colorSpace,
+                HdrTransferFunction.LINEAR, params.targetPeakLinear > 1.05f,
+                params.sdrWhitePoint, source.sourceBitDepth)
+        } else HdrImageBuffer.allocate(
             width = w,
             height = h,
             colorSpace = source.colorSpace,
@@ -158,64 +169,67 @@ object HdrToneMappingEngine {
             (params.localContrast * 0.65f).coerceIn(-0.4f, 0.9f)
         }
 
-        for (i in 0 until n) {
-            if ((i and 65535) == 0) checkCancellation()
-            var r = max(0.0, source.r[i] * combinedGain)
-            var g = max(0.0, source.g[i] * combinedGain)
-            var b = max(0.0, source.b[i] * combinedGain)
+        val bandPixels = maxOf(w, (65536 / w) * w)
+        for (bandStart in 0 until n step bandPixels) {
+            checkCancellation()
+            for (i in bandStart until min(n, bandStart + bandPixels)) {
+                var r = max(0.0, source.r[i] * combinedGain)
+                var g = max(0.0, source.g[i] * combinedGain)
+                var b = max(0.0, source.b[i] * combinedGain)
 
-            var y = max(0.0, lumW[0] * r + lumW[1] * g + lumW[2] * b)
-            if (localBaseLogY != null && y > 1e-6) {
-                val logY = ln(y + 1e-4)
-                val base = localBaseLogY[i].toDouble()
-                val detail = (logY - base).coerceIn(-1.2, 1.2)
-                val boost = exp(detail * localStrength.toDouble()).coerceIn(0.45, 2.2)
-                r *= boost; g *= boost; b *= boost; y *= boost
-            }
-
-            if (intensity <= 1e-4) {
-                out.r[i] = if (params.clipProtection) min(r, targetPeak).toFloat() else r.toFloat()
-                out.g[i] = if (params.clipProtection) min(g, targetPeak).toFloat() else g.toFloat()
-                out.b[i] = if (params.clipProtection) min(b, targetPeak).toFloat() else b.toFloat()
-                continue
-            }
-
-            // 1. Pure luminance-ratio tone mapping (preserves hue & saturation cleanly)
-            val yMapped = evalScalarCurve(y, params.algorithm, targetPeak, comp, peakObserved)
-            val lumScale = if (y > 1e-7) yMapped / y else 0.0
-            val lrR = r * lumScale
-            val lrG = g * lumScale
-            val lrB = b * lumScale
-
-            // 2. Per-channel tone mapping (gentle highlight desaturation toward white at extreme peaks)
-            val pcR = evalScalarCurve(r, params.algorithm, targetPeak, comp, peakObserved)
-            val pcG = evalScalarCurve(g, params.algorithm, targetPeak, comp, peakObserved)
-            val pcB = evalScalarCurve(b, params.algorithm, targetPeak, comp, peakObserved)
-
-            // Blend per-channel & luminance-preserving according to colorPreservation
-            var tmR = pcR + (lrR - pcR) * colorPres
-            var tmG = pcG + (lrG - pcG) * colorPres
-            var tmB = pcB + (lrB - pcB) * colorPres
-
-            // Blend with untonemapped by intensity
-            var finR = r + (tmR - r) * intensity
-            var finG = g + (tmG - g) * intensity
-            var finB = b + (tmB - b) * intensity
-
-            if (params.clipProtection) {
-                val maxC = max(finR, max(finG, finB))
-                if (maxC > targetPeak) {
-                    // Preserve chroma ratio while pulling peak cleanly into targetPeak
-                    val s = targetPeak / maxC
-                    finR *= s; finG *= s; finB *= s
+                var y = max(0.0, lumW[0] * r + lumW[1] * g + lumW[2] * b)
+                if (localBaseLogY != null && y > 1e-6) {
+                    val logY = ln(y + 1e-4)
+                    val base = localBaseLogY[i].toDouble()
+                    val detail = (logY - base).coerceIn(-1.2, 1.2)
+                    val boost = exp(detail * localStrength.toDouble()).coerceIn(0.45, 2.2)
+                    r *= boost; g *= boost; b *= boost; y *= boost
                 }
+
+                if (intensity <= 1e-4) {
+                    out.r[i] = if (params.clipProtection) min(r, targetPeak).toFloat() else r.toFloat()
+                    out.g[i] = if (params.clipProtection) min(g, targetPeak).toFloat() else g.toFloat()
+                    out.b[i] = if (params.clipProtection) min(b, targetPeak).toFloat() else b.toFloat()
+                    continue
+                }
+
+                // 1. Pure luminance-ratio tone mapping (preserves hue & saturation cleanly)
+                val yMapped = evalScalarCurve(y, params.algorithm, targetPeak, comp, peakObserved)
+                val lumScale = if (y > 1e-7) yMapped / y else 0.0
+                val lrR = r * lumScale
+                val lrG = g * lumScale
+                val lrB = b * lumScale
+
+                // 2. Per-channel tone mapping (gentle highlight desaturation toward white at extreme peaks)
+                val pcR = evalScalarCurve(r, params.algorithm, targetPeak, comp, peakObserved)
+                val pcG = evalScalarCurve(g, params.algorithm, targetPeak, comp, peakObserved)
+                val pcB = evalScalarCurve(b, params.algorithm, targetPeak, comp, peakObserved)
+
+                // Blend per-channel & luminance-preserving according to colorPreservation
+                var tmR = pcR + (lrR - pcR) * colorPres
+                var tmG = pcG + (lrG - pcG) * colorPres
+                var tmB = pcB + (lrB - pcB) * colorPres
+
+                // Blend with untonemapped by intensity
+                var finR = r + (tmR - r) * intensity
+                var finG = g + (tmG - g) * intensity
+                var finB = b + (tmB - b) * intensity
+
+                if (params.clipProtection) {
+                    val maxC = max(finR, max(finG, finB))
+                    if (maxC > targetPeak) {
+                        // Preserve chroma ratio while pulling peak cleanly into targetPeak
+                        val s = targetPeak / maxC
+                        finR *= s; finG *= s; finB *= s
+                    }
+                }
+
+                out.r[i] = max(0.0, finR).toFloat()
+                out.g[i] = max(0.0, finG).toFloat()
+                out.b[i] = max(0.0, finB).toFloat()
             }
 
-            out.r[i] = max(0.0, finR).toFloat()
-            out.g[i] = max(0.0, finG).toFloat()
-            out.b[i] = max(0.0, finB).toFloat()
         }
-
         return out
     }
 

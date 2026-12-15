@@ -9,8 +9,8 @@ Use o wrapper Gradle 9.3.1, plataforma Android 36.1, Build Tools 36.0.0, NDK 28.
 ## Implementação e limites
 
 - Exportação regional de JPEG baseline SDR para JPEG incremental, PNG RGB8/RGB16 e TIFF RGB16. A rota cobre orientação EXIF, máscaras manuais, restauração por patches confirmados, correções ópticas e transformação geométrica por Lanczos sobre intermediário RGB float em disco. Defringe usa um halo de quatro linhas.
-- JPEG progressivo, fontes com ICC/MPF/XMP, máscaras de IA, desfoque de fundo, efeitos espaciais e detalhe usam a rota anterior. O teto da rota regional é de 220 milhões de pixels. A estimativa de heap cobre os buffers gerenciados da rota e o Logcat da versão debug registra amostras de heap, espaço inicial, bytes e duração. O pico nativo do decodificador regional requer medição em dispositivo.
-- Desenvolvimento por faixas para DNG seekable de 8/16 bits, em strips sem compressão, com pixels Bayer ou Linear DNG RGB e orientação normal. A rota atual exige resolução original, sem recorte do sensor, redução de ruído RAW ou balanço automático. DNG comprimido, mosaicos TIFF, outros RAW e HDR a partir de RAW seguem o processamento anterior.
+- JPEG progressivo, fontes com ICC/MPF/XMP, máscaras de IA, desfoque de fundo e detalhe usam a rota anterior. O teto da rota regional é de 220 milhões de pixels. A estimativa de heap cobre os buffers gerenciados da rota e o Logcat da versão debug registra amostras de heap, espaço inicial, bytes e duração. O pico nativo do decodificador regional requer medição em dispositivo.
+- Desenvolvimento por faixas para DNG seekable de 8/16 bits, em strips sem compressão, com pixels Bayer ou Linear DNG RGB e orientação normal. A rota atual exige resolução original, sem recorte do sensor, redução de ruído RAW ou balanço automático. JPEG lossless em DNG, mosaicos TIFF, outros RAW e HDR a partir de RAW seguem o processamento anterior.
 - A exportação Ultra HDR grava os JPEGs e empacota MPF, XMP e ISO 21496-1 com cópia em blocos. O processamento HDR e a geração do mapa ainda mantêm buffers de imagem em memória. O libultrahdr 1.5.1 decodificou o arquivo de teste com XMP habilitado e desabilitado, produzindo a mesma saída RGBA half-float de 64 × 64. No Galaxy S25 Ultra (API 37), o Skia leu mapas ISO com um e tres canais com XMP desabilitado. O teste RGB confirmou os limites 2, 4 e 8. A variante .devvalidation passou nos cinco testes instrumentados.
 
 ## Benchmark local do JPEG incremental
@@ -27,3 +27,5 @@ JPEG qualidade 92, JBR com limite de heap de 48 MiB. A entrada é RGB em disco, 
 Foto de Ganesh Mohan T. [Samsung Galaxy S24 02.jpg no Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Samsung_Galaxy_S24_02.jpg).
 
 PNG e TIFF também foram executados nos quatro tamanhos com padrões sintéticos e limite de heap de 48 MiB. O ImageIO verificou pixel a pixel amostras PNG de 8/16 bits e TIFF de 16 bits. As exportacoes completas, as metricas de RAM nativa e a conferencia manual da Galeria seguem pendentes. O build de distribuição depende da chave de upload configurada.
+
+Os efeitos SDR usam coordenadas globais e halo conforme o filtro. O mapeamento tonal HDR percorre faixas de linhas com um pico global, reutilizando o buffer de trabalho para a sa�da HDR. A origem linear, a sa�da SDR e o contraste local ainda podem exigir buffers integrais.

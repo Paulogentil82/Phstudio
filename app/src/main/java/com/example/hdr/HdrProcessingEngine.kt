@@ -436,8 +436,9 @@ object HdrProcessingEngine {
 
         // 6. Tone-map working HDR linear -> paired HDR output buffer AND SDR compatibility buffer
         val hdrOutputLinear: HdrImageBuffer = if (hdrSettings.mode == HdrProcessingMode.HDR_TO_SDR) {
-            HdrToneMappingEngine.applyToneMapping(
+            HdrToneMappingEngine.mapInBands(
                 source = working,
+                reuseInput = true,
                 params = HdrToneMappingParams(
                     algorithm = hdrSettings.toneMappingAlgorithm,
                     highlightCompression = (hdrSettings.toneCompression / 100f).coerceIn(0f, 1f),
@@ -452,8 +453,9 @@ object HdrProcessingEngine {
             )
         } else {
             // Preserve genuine HDR peak up to maxLinearCeiling while applying optional local contrast & soft ceiling
-            HdrToneMappingEngine.applyToneMapping(
+            HdrToneMappingEngine.mapInBands(
                 source = working,
+                reuseInput = true,
                 params = HdrToneMappingParams(
                     algorithm = hdrSettings.toneMappingAlgorithm,
                     highlightCompression = (hdrSettings.toneCompression / 100f * 0.45f).coerceIn(0f, 1f),
