@@ -14,3 +14,7 @@ A validacao de salvamento na Galeria e as medicoes fisicas de 12, 50, 108 e 200 
 ## Ultra HDR em faixas
 
 A nova rota usa um ativo HDR mesclado e persistido, modo HDR, primarias sRGB, resolucao original e pelo menos 12 MP. Projetos com geometria, ajustes criativos, marca d'agua ou contraste local usam a rota anterior. O exportador calcula picos globais, codifica o JPEG base por linhas e amostra o mapa alinhado em ate 1024 pixels no lado maior. O empacotamento produz MPF, XMP e ISO 21496-1. O teste no Galaxy S25 Ultra confirmou as dimensoes do JPEG e a leitura do mapa de ganho em uma imagem de 129 × 95 processada em tres faixas.
+
+### Geometria e ajustes globais
+
+A rota Ultra HDR aceita ajustes globais de luz, cor, curvas, HSL, color grading e LUT, alem de recorte e geometria. Um pico global mantem a base criativa consistente entre as faixas. A geometria usa um raster intermediario em disco e Lanczos-3 com faixa estendida. O JPEG base e o mapa de ganho usam a mesma imagem transformada. Efeitos espaciais, detalhe, mascaras, restauracao e correcoes opticas ainda usam a rota anterior. O teste de dispositivo inclui contraste, rotacao de 90 graus, espelhamento e dimensoes coincidentes do JPEG e do mapa.

@@ -293,7 +293,8 @@ object HdrProcessingEngine {
         overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
         resamplingQuality: OpticalResamplingQuality,
         checkCancellation: () -> Unit,
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        globalCreativeLuminance: Float? = null
     ): HdrImageBuffer {
         checkCancellation()
         onProgress?.invoke(0.05f)
@@ -409,7 +410,8 @@ object HdrProcessingEngine {
         if (hasCoreCreativeEdits || hasLut || overlayMaskId != null) {
             // Compress HDR working buffer softly to a clean [0..1] display-referred base, apply creative edits,
             // and restore exact linear highlight headroom ratio above SDR diffuse white!
-            val baseSdrBuf = HdrToneMappingEngine.applyToneMapping(
+            val baseSdrBuf = HdrToneMappingEngine.mapInBands(
+                reuseInput = false,
                 source = working,
                 params = HdrToneMappingParams(
                     algorithm = hdrSettings.toneMappingAlgorithm,
@@ -420,7 +422,8 @@ object HdrProcessingEngine {
                     intensity = 1.0f,
                     clipProtection = true
                 ),
-                checkCancellation = checkCancellation
+                checkCancellation = checkCancellation,
+                globalMaxLuminance = globalCreativeLuminance
             )
 
             // Record per-pixel HDR/SDR linear ratio before creative SDR grading

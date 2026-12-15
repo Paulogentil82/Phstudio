@@ -60,9 +60,11 @@ internal class DiskRgbImage private constructor(
         }
     }
 
-    fun warpRow(transform: OpticalCorrectionEngine.ComposedGeometricTransform, y: Int, out: FloatRgbBuffer) {
+    fun warpRow(transform: OpticalCorrectionEngine.ComposedGeometricTransform, y: Int, out: FloatRgbBuffer,
+                allowExtendedRange: Boolean = false) {
         check(rowsWritten == height)
         require(transform.srcWidth == width && transform.srcHeight == height && out.width == transform.outWidth)
+        val maxValue = if (allowExtendedRange) Float.MAX_VALUE else 1f
         val channels = arrayOf(out.r, out.g, out.b)
         for (x in 0 until out.width) {
             val inside = transform.mapFinalToCanonicalRgb(x.toFloat(), y.toFloat(), coords, scratch) &&
@@ -76,7 +78,7 @@ internal class DiskRgbImage private constructor(
                     val rgb = tile.rgb
                     val channel = when (c) { 0 -> rgb.r; 1 -> rgb.g; else -> rgb.b }
                     ImageResampler.sampleChannel(channel, rgb.width, rgb.height, sx - tile.left, sy - tile.top,
-                        OpticalResamplingQuality.LANCZOS_EXPORT, clampToEdge = true).coerceIn(0f, 1f)
+                        OpticalResamplingQuality.LANCZOS_EXPORT, clampToEdge = true).coerceIn(0f, maxValue)
                 } else 0f
             }
         }

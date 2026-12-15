@@ -40,7 +40,10 @@ class PhStudio18AndroidGainmapTest {
         }
         val asset = store.saveFloatHdrAsset(hdr)
         try {
-            val edits = com.example.domain.model.AdjustmentSettings(hdr = com.example.domain.model.HdrDevelopmentSettings(
+            val edits = com.example.domain.model.AdjustmentSettings(
+                light = com.example.domain.model.LightAdjustments(contrast = 15f),
+                crop = com.example.domain.model.CropSettings(rotationDegrees = 90, flipHorizontal = true),
+                hdr = com.example.domain.model.HdrDevelopmentSettings(
                 enabled = true, mode = com.example.domain.model.HdrProcessingMode.HDR, hdrAssetId = asset
             ))
             val settings = com.example.domain.model.ExportSettings(format = com.example.domain.model.ExportFormat.ULTRA_HDR_JPEG)
@@ -50,8 +53,10 @@ class PhStudio18AndroidGainmapTest {
                 file, {}, {})
             val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
             try {
-                assertEquals(129, bitmap.width)
-                assertEquals(95, bitmap.height)
+                assertEquals(95, bitmap.width)
+                assertEquals(129, bitmap.height)
+                assertEquals(95, bitmap.gainmap?.gainmapContents?.width)
+                assertEquals(129, bitmap.gainmap?.gainmapContents?.height)
                 assertTrue(bitmap.hasGainmap())
                 assertTrue(requireNotNull(bitmap.gainmap).ratioMax[0] > 1f)
             } finally { bitmap.recycle() }

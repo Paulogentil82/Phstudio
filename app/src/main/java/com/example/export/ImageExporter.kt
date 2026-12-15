@@ -357,7 +357,7 @@ class ImageExporter(
         }
 
         StreamingHdrExport.plan(project, adjustments, settings, hdrAssetStore)?.let { plan ->
-            return RenderedExportPayload(null, null, plan.width, plan.height, hdrStripPlan = plan,
+            return RenderedExportPayload(null, null, plan.transform.outWidth, plan.transform.outHeight, hdrStripPlan = plan,
                 iccProfileBytes = if (settings.format == ExportFormat.ULTRA_HDR_JPEG && settings.embedIccProfile)
                     com.example.hdr.IccProfileManager.generateIccProfile(plan.settings.outputColorSpace) else null,
                 streamingProgress = { fraction -> onProgress(0.2f + 0.71f * fraction) })
@@ -890,7 +890,7 @@ class ImageExporter(
     ): Boolean {
         payload.hdrStripPlan?.let { plan ->
             val ctx = coroutineContext
-            StreamingHdrExport.encode(context.cacheDir, plan, file, { ctx.ensureActive() }, payload.streamingProgress ?: {}) { primary ->
+            StreamingHdrExport.encode(context.cacheDir, plan, file, { ctx.ensureActive() }, payload.streamingProgress ?: {}, engine) { primary ->
                 if (sourceUriForExif != null) copyExifMetadata(sourceUriForExif, primary, stripGps)
             }
             return format == ExportFormat.ULTRA_HDR_JPEG
