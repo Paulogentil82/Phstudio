@@ -10,3 +10,7 @@ A branch parte de b74b4d6, candidata ao encerramento do ciclo 1.8. A linha 1.8 s
 - Medir tempo, pico de memoria e espaco temporario em exportacoes no Android. Usar as mesmas quatro resolucoes para comparar com a linha 1.8.
 
 A validacao de salvamento na Galeria e as medicoes fisicas de 12, 50, 108 e 200 MP ficaram adiadas. A promocao de uma versao de distribuicao exige esses resultados e um build com a chave de upload do projeto.
+
+## Ultra HDR em faixas
+
+A nova rota usa um ativo HDR mesclado e persistido, modo HDR, primarias sRGB, resolucao original e pelo menos 12 MP. Projetos com geometria, ajustes criativos, marca d'agua ou contraste local usam a rota anterior. O exportador calcula picos globais, codifica o JPEG base por linhas e amostra o mapa alinhado em ate 1024 pixels no lado maior. O empacotamento produz MPF, XMP e ISO 21496-1. O teste no Galaxy S25 Ultra confirmou as dimensoes do JPEG e a leitura do mapa de ganho em uma imagem de 129 × 95 processada em tres faixas.

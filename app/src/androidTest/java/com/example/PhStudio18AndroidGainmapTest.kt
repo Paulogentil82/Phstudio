@@ -28,6 +28,36 @@ class PhStudio18AndroidGainmapTest {
         )
     }
 
+    @Test fun nativeDecoderReadsUltraHdrExportedInBands() {
+        val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val store = com.example.hdr.HdrAssetStore(ctx, com.squareup.moshi.Moshi.Builder().build())
+        val hdr = com.example.hdr.HdrImageBuffer.allocate(129, 95)
+        for (i in 0 until hdr.pixelCount) {
+            val sample = 0.15f + 5f * i / hdr.pixelCount
+            hdr.r[i] = sample
+            hdr.g[i] = sample * 0.85f
+            hdr.b[i] = sample * 0.7f
+        }
+        val asset = store.saveFloatHdrAsset(hdr)
+        try {
+            val edits = com.example.domain.model.AdjustmentSettings(hdr = com.example.domain.model.HdrDevelopmentSettings(
+                enabled = true, mode = com.example.domain.model.HdrProcessingMode.HDR, hdrAssetId = asset
+            ))
+            val settings = com.example.domain.model.ExportSettings(format = com.example.domain.model.ExportFormat.ULTRA_HDR_JPEG)
+            val file = files.newFile()
+            com.example.export.StreamingHdrExport.encode(ctx.cacheDir,
+                com.example.export.StreamingHdrExport.Plan(129, 95, asset, store, edits, settings),
+                file, {}, {})
+            val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
+            try {
+                assertEquals(129, bitmap.width)
+                assertEquals(95, bitmap.height)
+                assertTrue(bitmap.hasGainmap())
+                assertTrue(requireNotNull(bitmap.gainmap).ratioMax[0] > 1f)
+            } finally { bitmap.recycle() }
+        } finally { store.deleteAsset(asset) }
+    }
+
     private fun assertIsoGainmap(metadata: GainMapMetadata, expectedMax: FloatArray) {
         val base = files.newFile()
         val gain = files.newFile()

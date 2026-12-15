@@ -196,14 +196,26 @@ object HdrProcessingEngine {
         val working = prepareLinear(sourceLinear, settings, creativeEngine, activeLut,
             applyCropAndGeometry, overlayMaskId, overlayMode, resamplingQuality, checkCancellation, onProgress)
         val hdrSettings = settings.hdr
-        val sdrWhite = hdrSettings.sdrWhitePoint.coerceIn(0.6f, 1.4f)
-        val maxLinearCeiling = 2.0.pow(hdrSettings.maxLuminanceStops.coerceIn(0.5f, 4.0f).toDouble()).toFloat() * sdrWhite
         // 6. Tone-map working HDR linear -> paired HDR output buffer AND SDR compatibility buffer
         val hdrOutputLinear: HdrImageBuffer = if (hdrSettings.mode == HdrProcessingMode.HDR_TO_SDR) {
             toneMapToSdr(working, hdrSettings, checkCancellation)
         } else {
-            // Preserve genuine HDR peak up to maxLinearCeiling while applying optional local contrast & soft ceiling
-            HdrToneMappingEngine.mapInBands(
+            toneMapHdr(working, hdrSettings, checkCancellation)
+        }
+        val sdrOutputLinear = if (hdrSettings.mode == HdrProcessingMode.HDR_TO_SDR) hdrOutputLinear
+            else toneMapHdrBase(hdrOutputLinear, hdrSettings, checkCancellation)
+        onProgress?.invoke(0.82f)
+
+        return LinearRender(hdrOutputLinear, sdrOutputLinear)
+    }
+
+    internal fun toneMapHdr(
+        working: HdrImageBuffer, hdrSettings: com.example.domain.model.HdrDevelopmentSettings, checkCancellation: () -> Unit,
+        globalLuminance: Float? = null, globalChannelPeak: Float? = null
+    ): HdrImageBuffer {
+        val sdrWhite = hdrSettings.sdrWhitePoint.coerceIn(0.6f, 1.4f)
+        val maxLinearCeiling = 2.0.pow(hdrSettings.maxLuminanceStops.coerceIn(0.5f, 4.0f).toDouble()).toFloat() * sdrWhite
+        return HdrToneMappingEngine.mapInBands(
                 source = working,
                 reuseInput = true,
                 params = HdrToneMappingParams(
@@ -213,19 +225,23 @@ object HdrProcessingEngine {
                     colorPreservation = (hdrSettings.colorPreservation / 100f).coerceIn(0f, 1f),
                     sdrWhitePoint = sdrWhite,
                     targetPeakLinear = maxLinearCeiling,
-                    intensity = if (abs(hdrSettings.localContrast) > 1f || working.maxChannelValue() > maxLinearCeiling) {
+                    intensity = if (abs(hdrSettings.localContrast) > 1f || (globalChannelPeak ?: working.maxChannelValue()) > maxLinearCeiling) {
                         (hdrSettings.toneMappingIntensity / 100f).coerceIn(0f, 1f)
                     } else 0f,
                     clipProtection = hdrSettings.clipProtection
                 ),
-                checkCancellation = checkCancellation
+                checkCancellation = checkCancellation,
+                globalMaxLuminance = globalLuminance
             )
-        }
+    }
 
-        val sdrOutputLinear: HdrImageBuffer = if (hdrSettings.mode == HdrProcessingMode.HDR_TO_SDR) {
-            hdrOutputLinear
-        } else {
-            HdrToneMappingEngine.applyToneMapping(
+    internal fun toneMapHdrBase(
+        hdrOutputLinear: HdrImageBuffer, hdrSettings: com.example.domain.model.HdrDevelopmentSettings, checkCancellation: () -> Unit,
+        globalLuminance: Float? = null
+    ): HdrImageBuffer {
+        val sdrWhite = hdrSettings.sdrWhitePoint.coerceIn(0.6f, 1.4f)
+        return HdrToneMappingEngine.mapInBands(
+                reuseInput = false,
                 source = hdrOutputLinear,
                 params = HdrToneMappingParams(
                     algorithm = hdrSettings.toneMappingAlgorithm,
@@ -237,12 +253,9 @@ object HdrProcessingEngine {
                     intensity = (hdrSettings.toneMappingIntensity / 100f).coerceIn(0f, 1f),
                     clipProtection = true
                 ),
-                checkCancellation = checkCancellation
+                checkCancellation = checkCancellation,
+                globalMaxLuminance = globalLuminance
             )
-        }
-        onProgress?.invoke(0.82f)
-
-        return LinearRender(hdrOutputLinear, sdrOutputLinear)
     }
 
     internal fun toneMapToSdr(
