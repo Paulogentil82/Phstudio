@@ -121,10 +121,10 @@ fun ExportBottomSheet(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.export_title), style = MaterialTheme.typography.titleMedium)
                     val sourceLabel = if (project.original.isRaw) {
                         val meta = project.original.rawMetadata
@@ -141,7 +141,7 @@ fun ExportBottomSheet(
                     )
                 }
                 TextButton(onClick = onDismiss, enabled = !exportState.isExporting) {
-                    Text(stringResource(R.string.action_close))
+                    Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
                 }
             }
 
