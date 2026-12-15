@@ -26,3 +26,7 @@ Ultra HDR em faixas aceita compensacao de vinheta com coordenadas globais, disto
 ### Mascaras manuais e restauracao
 
 A rota Ultra HDR em faixas aplica mascaras manuais e patches de restauracao ja gravados no projeto. As coordenadas sao globais e a nitidez local usa halo cumulativo. Mascaras de IA e desfoque de fundo permanecem na rota anterior. O teste JVM compara o gradiente e a nitidez pixel a pixel com a rota integral. O teste no Galaxy combina um gradiente com um patch que atravessa faixas e confirma a leitura do mapa de ganho exportado.
+
+### Efeitos e detalhe
+
+A exportacao Ultra HDR em faixas inclui os efeitos espaciais e a reducao de ruido e nitidez. A sobreposicao soma os raios das etapas que filtram os resultados anteriores. Quando esse halo nao cabe no limite por faixa, o exportador seleciona a rota anterior. A comparacao JVM com a rota integral inclui claridade, desembaçamento, granulado, reducao de ruido e nitidez. O Galaxy S25 Ultra abriu o JPEG produzido com esses ajustes e reconheceu seu mapa de ganho.

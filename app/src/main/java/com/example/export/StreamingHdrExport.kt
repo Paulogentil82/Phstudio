@@ -5,11 +5,12 @@ import com.example.hdr.*
 import com.example.optics.OpticalCorrectionEngine
 import com.example.raw.FloatRgbBuffer
 import com.example.imageprocessing.ImageProcessingEngine
+import com.example.imageprocessing.EffectsProcessor
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Original-size SDR PNG from a persisted HDR merge, using a whole-image peak and bounded bands. */
+/** Original-size SDR PNG from a persisted HDR merge, and Ultra HDR JPEG using whole-image statistics and bounded bands. */
 internal object StreamingHdrExport {
     data class Plan(val width: Int, val height: Int, val assetId: String, val store: HdrAssetStore,
                     val edits: AdjustmentSettings, val settings: ExportSettings) {
@@ -22,7 +23,7 @@ internal object StreamingHdrExport {
         val height = project.original.height
         if (store == null || width <= 0 || height <= 0 ||
             width.toLong() * height < 12_000_000 ||
-            2L * edits.masks.layers.count { it.enabled && it.adjustments.sharpness > 0.5f } >= 262_144 / width ||
+            2L * requiredHalo(edits, width, height) >= 262_144 / width ||
             settings.resolutionPreset != ResolutionPreset.ORIGINAL || settings.watermarkText.isNotBlank() ||
             settings.outputColorSpace != HdrColorSpace.SRGB ||
             edits.hdr.toneMappingAlgorithm == ToneMappingAlgorithm.LOCAL_ADAPTIVE ||
@@ -32,8 +33,8 @@ internal object StreamingHdrExport {
             ExportFormat.PNG -> if (edits.hdr.mode != HdrProcessingMode.HDR_TO_SDR ||
                 !edits.copy(hdr = HdrDevelopmentSettings()).isNeutral()) return null
             ExportFormat.ULTRA_HDR_JPEG -> if (edits.hdr.mode != HdrProcessingMode.HDR ||
-                !edits.rawDevelopment.isNeutral() || (edits.optical.enabled && !edits.optical.defringe.isNeutral()) || !edits.effects.isNeutral() ||
-                !edits.detail.isNeutral() || edits.masks.layers.any {
+                !edits.rawDevelopment.isNeutral() || (edits.optical.enabled && !edits.optical.defringe.isNeutral()) ||
+                edits.masks.layers.any {
                     it.enabled && !it.adjustments.isNeutral() &&
                         (it.type.isAiMask || it.adjustments.hasBackgroundBlur() || it.referencedAiMaskAssetIds().isNotEmpty())
                 } ||
@@ -43,12 +44,25 @@ internal object StreamingHdrExport {
         return Plan(width, height, asset, store, edits, settings)
     }
 
+    private fun requiredHalo(edits: AdjustmentSettings, width: Int, height: Int): Int {
+        val maskRadius = edits.masks.layers.count { it.enabled && it.adjustments.sharpness > 0.5f }
+        val effectsRadius = EffectsProcessor.computeRequiredHalo(edits.effects, DetailSettings(), width, height)
+        val denoiseRadius = EffectsProcessor.computeRequiredHalo(
+            EffectsSettings(), edits.detail.copy(sharpening = 0f), width, height
+        )
+        val sharpenRadius = EffectsProcessor.computeRequiredHalo(
+            EffectsSettings(), edits.detail.copy(luminanceNoiseReduction = 0f, colorNoiseReduction = 0f), width, height
+        )
+        // Effects and detail consume the results of the preceding filters.
+        return maskRadius + effectsRadius + denoiseRadius + sharpenRadius
+    }
+
     fun encode(cache: File, plan: Plan, output: File, checkCancellation: () -> Unit, progress: (Float) -> Unit,
                engine: ImageProcessingEngine? = null,
                copyExif: (File) -> Unit = {}) {
         plan.store.openFloatHdrRaster(plan.assetId, cache, checkCancellation).use { raster ->
             require(raster.width == plan.width && raster.height == plan.height)
-            val halo = plan.edits.masks.layers.count { it.enabled && it.adjustments.sharpness > 0.5f }
+            val halo = requiredHalo(plan.edits, raster.width, raster.height)
             val maxRows = 262_144 / raster.width
             require(2L * halo < maxRows)
             val bandRows = minOf(32, maxRows - 2 * halo)

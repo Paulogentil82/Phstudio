@@ -49,6 +49,8 @@ class PhStudio18AndroidGainmapTest {
             FloatArray(4) { 0.65f }, FloatArray(4) { 0.45f }, FloatArray(4) { 0.3f }, FloatArray(4) { 1f }))
         try {
             val edits = com.example.domain.model.AdjustmentSettings(
+                effects = com.example.domain.model.EffectsSettings(clarity = 25f, dehaze = 12f, grainAmount = 9f),
+                detail = com.example.domain.model.DetailSettings(sharpening = 24f, luminanceNoiseReduction = 18f, colorNoiseReduction = 12f),
                 light = LightAdjustments(contrast = 15f),
                 masks = MaskSettings(listOf(MaskLayer("gradient", "Gradiente", MaskType.LINEAR_GRADIENT,
                     adjustments = LocalMaskAdjustments(exposure = 0.4f, sharpness = 15f)))),

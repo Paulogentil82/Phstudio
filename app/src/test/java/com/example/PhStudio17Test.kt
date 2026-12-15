@@ -692,6 +692,8 @@ class PhStudio17Test {
         )
 
         val sdrEdits = adjustments.copy(
+            effects = com.example.domain.model.EffectsSettings(clarity = 25f, dehaze = 12f, grainAmount = 9f),
+            detail = com.example.domain.model.DetailSettings(sharpening = 24f, luminanceNoiseReduction = 18f, colorNoiseReduction = 12f),
             masks = com.example.domain.model.MaskSettings(listOf(com.example.domain.model.MaskLayer(
                 "test-gradient", "Gradiente", com.example.domain.model.MaskType.LINEAR_GRADIENT,
                 adjustments = com.example.domain.model.LocalMaskAdjustments(exposure = 0.4f, sharpness = 15f)
