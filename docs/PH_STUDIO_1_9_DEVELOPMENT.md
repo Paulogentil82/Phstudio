@@ -30,3 +30,7 @@ A rota Ultra HDR em faixas aplica mascaras manuais e patches de restauracao ja g
 ### Efeitos e detalhe
 
 A exportacao Ultra HDR em faixas inclui os efeitos espaciais e a reducao de ruido e nitidez. A sobreposicao soma os raios das etapas que filtram os resultados anteriores. Quando esse halo nao cabe no limite por faixa, o exportador seleciona a rota anterior. A comparacao JVM com a rota integral inclui claridade, desembaçamento, granulado, reducao de ruido e nitidez. O Galaxy S25 Ultra abriu o JPEG produzido com esses ajustes e reconheceu seu mapa de ganho.
+
+### Mascaras de IA e desfoque de fundo
+
+A exportacao por faixas usa as mascaras de IA salvas no projeto. O halo inclui o refinamento guiado, as duas passagens do desfoque e a nitidez local, somados por camada. Se a sobreposicao exceder o limite da faixa, a exportacao segue pela rota anterior. O teste no Galaxy usou uma mascara de IA persistida com alfa sintetico, suavizacao das bordas e desfoque de fundo. A comparacao JVM com a rota integral inclui desfoque numa mascara manual.

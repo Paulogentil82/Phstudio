@@ -27,6 +27,15 @@ object BackgroundBlurProcessor {
         return max(2, (norm * 22f * scale).roundToInt()).coerceAtMost(56)
     }
 
+    private fun firstPassRadius(radius: Int): Int = max(1, (radius * 0.62f).roundToInt())
+
+    fun dependencyRadius(strength: Float, width: Int, height: Int): Int {
+        val radius = computeBlurRadiusPx(strength, width, height)
+        if (radius == 0) return 0
+        val first = firstPassRadius(radius)
+        return first + max(1, radius - first / 2)
+    }
+
     /**
      * Applies edge-protected optical background blur directly on 32-bit float RGB tile buffers
      * (`rBuf`, `gBuf`, `bBuf`) weighted by per-pixel [maskWeights] (`0f..1f`, where `1f` = fully blurred).
@@ -85,7 +94,7 @@ object BackgroundBlurProcessor {
         }
 
         // Two-pass separable box blur approximates a smooth optical Gaussian/disc PSF in O(N)
-        val rPass1 = max(1, (radius * 0.62f).roundToInt())
+        val rPass1 = firstPassRadius(radius)
         val rPass2 = max(1, radius - rPass1 / 2)
         val tmp = if (scratchTmp != null && scratchTmp.size >= count) scratchTmp else FloatArray(count)
 

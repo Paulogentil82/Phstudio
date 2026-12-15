@@ -696,7 +696,7 @@ class PhStudio17Test {
             detail = com.example.domain.model.DetailSettings(sharpening = 24f, luminanceNoiseReduction = 18f, colorNoiseReduction = 12f),
             masks = com.example.domain.model.MaskSettings(listOf(com.example.domain.model.MaskLayer(
                 "test-gradient", "Gradiente", com.example.domain.model.MaskType.LINEAR_GRADIENT,
-                adjustments = com.example.domain.model.LocalMaskAdjustments(exposure = 0.4f, sharpness = 15f)
+                adjustments = com.example.domain.model.LocalMaskAdjustments(exposure = 0.4f, sharpness = 15f, backgroundBlur = 35f)
             ))),
             hdr = adjustments.hdr.copy(
             mode = HdrProcessingMode.HDR_TO_SDR, toneMappingAlgorithm = ToneMappingAlgorithm.BT2390_EETF,

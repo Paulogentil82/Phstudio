@@ -34,10 +34,6 @@ internal object StreamingHdrExport {
                 !edits.copy(hdr = HdrDevelopmentSettings()).isNeutral()) return null
             ExportFormat.ULTRA_HDR_JPEG -> if (edits.hdr.mode != HdrProcessingMode.HDR ||
                 !edits.rawDevelopment.isNeutral() || (edits.optical.enabled && !edits.optical.defringe.isNeutral()) ||
-                edits.masks.layers.any {
-                    it.enabled && !it.adjustments.isNeutral() &&
-                        (it.type.isAiMask || it.adjustments.hasBackgroundBlur() || it.referencedAiMaskAssetIds().isNotEmpty())
-                } ||
                 !ColorManagementEngine.hasSamePrimaries(edits.hdr.workingColorSpace, HdrColorSpace.SRGB)) return null
             else -> return null
         }
@@ -45,7 +41,7 @@ internal object StreamingHdrExport {
     }
 
     private fun requiredHalo(edits: AdjustmentSettings, width: Int, height: Int): Int {
-        val maskRadius = edits.masks.layers.count { it.enabled && it.adjustments.sharpness > 0.5f }
+        val maskRadius = com.example.imageprocessing.MaskProcessor.dependencyRadius(edits.masks, width, height)
         val effectsRadius = EffectsProcessor.computeRequiredHalo(edits.effects, DetailSettings(), width, height)
         val denoiseRadius = EffectsProcessor.computeRequiredHalo(
             EffectsSettings(), edits.detail.copy(sharpening = 0f), width, height
@@ -60,6 +56,15 @@ internal object StreamingHdrExport {
     fun encode(cache: File, plan: Plan, output: File, checkCancellation: () -> Unit, progress: (Float) -> Unit,
                engine: ImageProcessingEngine? = null,
                copyExif: (File) -> Unit = {}) {
+        for (layer in plan.edits.masks.layers) {
+            if (!layer.enabled || layer.adjustments.isNeutral()) continue
+            for (asset in layer.referencedAiMaskAssetIds()) {
+                checkCancellation()
+                check(engine?.aiMaskResolver?.resolveMask(asset) != null) {
+                    "Máscara de IA indisponível para a exportação."
+                }
+            }
+        }
         plan.store.openFloatHdrRaster(plan.assetId, cache, checkCancellation).use { raster ->
             require(raster.width == plan.width && raster.height == plan.height)
             val halo = requiredHalo(plan.edits, raster.width, raster.height)

@@ -43,6 +43,9 @@ class PhStudio18AndroidGainmapTest {
             hdr.b[i] = sample * 0.7f
         }
         val asset = store.saveFloatHdrAsset(hdr)
+        val masks = com.example.aimask.AiMaskStore(ctx)
+        val maskId = masks.saveMask(com.example.aimask.FloatMaskBuffer(16, 16,
+            FloatArray(256) { (it / 16) / 15f }))
         val patches = RestorationAssetStore(ctx)
         val bounds = NormalizedRect(0.25f, 0.25f, 0.75f, 0.75f)
         val patchId = patches.savePatch(FloatRestorationPatch(2, 2, bounds,
@@ -52,8 +55,13 @@ class PhStudio18AndroidGainmapTest {
                 effects = com.example.domain.model.EffectsSettings(clarity = 25f, dehaze = 12f, grainAmount = 9f),
                 detail = com.example.domain.model.DetailSettings(sharpening = 24f, luminanceNoiseReduction = 18f, colorNoiseReduction = 12f),
                 light = LightAdjustments(contrast = 15f),
-                masks = MaskSettings(listOf(MaskLayer("gradient", "Gradiente", MaskType.LINEAR_GRADIENT,
-                    adjustments = LocalMaskAdjustments(exposure = 0.4f, sharpness = 15f)))),
+                masks = MaskSettings(listOf(
+                    MaskLayer("gradient", "Gradiente", MaskType.LINEAR_GRADIENT,
+                        adjustments = LocalMaskAdjustments(exposure = 0.4f, sharpness = 15f)),
+                    MaskLayer("background", "Fundo", MaskType.AI_BACKGROUND, aiMaskAssetId = maskId,
+                        refinement = MaskRefinementSettings(edgeSmoothness = 20f),
+                        adjustments = LocalMaskAdjustments(backgroundBlur = 35f))
+                )),
                 restoration = RestorationSettings(listOf(RestorationOperation("patch", "Retoque",
                     RestorationToolType.entries.first(), committedPatchAssetId = patchId, patchBoundsNorm = bounds))),
                 crop = com.example.domain.model.CropSettings(rotationDegrees = 90, flipHorizontal = true),
@@ -74,7 +82,7 @@ class PhStudio18AndroidGainmapTest {
             val file = files.newFile()
             com.example.export.StreamingHdrExport.encode(ctx.cacheDir,
                 com.example.export.StreamingHdrExport.Plan(129, 95, asset, store, edits, settings),
-                file, {}, {}, ImageProcessingEngine(restorationAssetResolver = patches))
+                file, {}, {}, ImageProcessingEngine(aiMaskResolver = masks, restorationAssetResolver = patches))
             val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
             try {
                 assertEquals(95, bitmap.width)
@@ -85,6 +93,7 @@ class PhStudio18AndroidGainmapTest {
                 assertTrue(requireNotNull(bitmap.gainmap).ratioMax[0] > 1f)
             } finally { bitmap.recycle() }
         } finally {
+            masks.deleteMask(maskId)
             patches.deletePatch(patchId)
             store.deleteAsset(asset)
         }

@@ -18,6 +18,18 @@ import kotlin.math.max
 import kotlin.math.min
 
 object MaskProcessor {
+    private fun edgeRadius(strength: Float): Int =
+        max(2, (2f + (strength / 100f).coerceIn(0f, 1f) * 5f).toInt()).coerceAtMost(8)
+
+    internal fun dependencyRadius(masks: MaskSettings, width: Int, height: Int): Int =
+        masks.layers.filter { it.enabled && !it.adjustments.isNeutral() }.sumOf { layer ->
+            val guided = if (layer.refinement.edgeSmoothness > 0.5f) 2 * edgeRadius(layer.refinement.edgeSmoothness) else 0
+            val blur = BackgroundBlurProcessor.dependencyRadius(layer.adjustments.backgroundBlur, width, height)
+            val sharpness = if (layer.adjustments.sharpness > 0.5f) 1 else 0
+            guided + blur + sharpness
+        }
+
+
 
     /**
      * Applies both classic parametric masks and PH Studio 1.4 AI / composite masks directly on
@@ -154,7 +166,7 @@ object MaskProcessor {
                     guideLuma[i] = ColorMath.luminance(rBuf[i], gBuf[i], bBuf[i])
                 }
                 val edgeNorm = (layer.refinement.edgeSmoothness / 100f).coerceIn(0f, 1f)
-                val radius = max(2, (2f + edgeNorm * 5f).toInt()).coerceAtMost(8)
+                val radius = edgeRadius(layer.refinement.edgeSmoothness)
                 val eps = 0.001f + (1f - edgeNorm) * 0.012f
                 val guided = MaskRefinementProcessor.guidedFilterGrayscale(guideLuma, maskWeights, tileW, tileH, radius, eps)
                 val blend = (0.35f + edgeNorm * 0.65f).coerceIn(0f, 1f)
