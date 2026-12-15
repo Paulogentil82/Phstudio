@@ -22,6 +22,7 @@ internal object StreamingHdrExport {
         val height = project.original.height
         if (store == null || width <= 0 || height <= 0 ||
             width.toLong() * height < 12_000_000 ||
+            2L * edits.masks.layers.count { it.enabled && it.adjustments.sharpness > 0.5f } >= 262_144 / width ||
             settings.resolutionPreset != ResolutionPreset.ORIGINAL || settings.watermarkText.isNotBlank() ||
             settings.outputColorSpace != HdrColorSpace.SRGB ||
             edits.hdr.toneMappingAlgorithm == ToneMappingAlgorithm.LOCAL_ADAPTIVE ||
@@ -32,7 +33,10 @@ internal object StreamingHdrExport {
                 !edits.copy(hdr = HdrDevelopmentSettings()).isNeutral()) return null
             ExportFormat.ULTRA_HDR_JPEG -> if (edits.hdr.mode != HdrProcessingMode.HDR ||
                 !edits.rawDevelopment.isNeutral() || (edits.optical.enabled && !edits.optical.defringe.isNeutral()) || !edits.effects.isNeutral() ||
-                !edits.detail.isNeutral() || !edits.masks.isNeutral() || !edits.restoration.isNeutral() ||
+                !edits.detail.isNeutral() || edits.masks.layers.any {
+                    it.enabled && !it.adjustments.isNeutral() &&
+                        (it.type.isAiMask || it.adjustments.hasBackgroundBlur() || it.referencedAiMaskAssetIds().isNotEmpty())
+                } ||
                 !ColorManagementEngine.hasSamePrimaries(edits.hdr.workingColorSpace, HdrColorSpace.SRGB)) return null
             else -> return null
         }
@@ -44,15 +48,29 @@ internal object StreamingHdrExport {
                copyExif: (File) -> Unit = {}) {
         plan.store.openFloatHdrRaster(plan.assetId, cache, checkCancellation).use { raster ->
             require(raster.width == plan.width && raster.height == plan.height)
-            val bandRows = maxOf(1, minOf(32, 262_144 / raster.width))
+            val halo = plan.edits.masks.layers.count { it.enabled && it.adjustments.sharpness > 0.5f }
+            val maxRows = 262_144 / raster.width
+            require(2L * halo < maxRows)
+            val bandRows = minOf(32, maxRows - 2 * halo)
             val baseEdits = AdjustmentSettings(hdr = plan.edits.hdr)
-            fun prepare(top: Int, edits: AdjustmentSettings, global: Float? = null): HdrImageBuffer =
-                HdrProcessingEngine.prepareLinear(
-                    raster.readBand(top, minOf(bandRows, raster.height - top), checkCancellation),
+            fun prepare(top: Int, edits: AdjustmentSettings, global: Float? = null): HdrImageBuffer {
+                val rows = minOf(bandRows, raster.height - top)
+                val start = if (global == null) top else maxOf(0, top - halo)
+                val end = if (global == null) top + rows else minOf(raster.height, top + rows + halo)
+                val prepared = HdrProcessingEngine.prepareLinear(
+                    raster.readBand(start, end - start, checkCancellation),
                     edits, creativeEngine = engine, activeLut = null, applyCropAndGeometry = false,
                     resamplingQuality = OpticalResamplingQuality.LANCZOS_EXPORT, checkCancellation = checkCancellation,
-                    globalCreativeLuminance = global, bandTop = top, fullImageHeight = raster.height
+                    globalCreativeLuminance = global, bandTop = start, fullImageHeight = raster.height
                 )
+                if (prepared.height == rows) return prepared
+                val from = (top - start) * raster.width
+                val until = from + rows * raster.width
+                return HdrImageBuffer(raster.width, rows, prepared.r.copyOfRange(from, until),
+                    prepared.g.copyOfRange(from, until), prepared.b.copyOfRange(from, until),
+                    prepared.colorSpace, prepared.transferFunction, prepared.isSceneReferred,
+                    prepared.sdrWhiteReference, prepared.sourceBitDepth)
+            }
             val hasCreative = !plan.edits.copy(hdr = HdrDevelopmentSettings(), crop = CropSettings(),
                 geometry = GeometrySettings(), optical = OpticalCorrectionSettings()).isNeutral()
             val creativePeak = if (hasCreative) (0 until raster.height step bandRows).maxOf {

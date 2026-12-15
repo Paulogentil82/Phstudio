@@ -691,7 +691,12 @@ class PhStudio17Test {
             adjustments = adjustments
         )
 
-        val sdrEdits = adjustments.copy(hdr = adjustments.hdr.copy(
+        val sdrEdits = adjustments.copy(
+            masks = com.example.domain.model.MaskSettings(listOf(com.example.domain.model.MaskLayer(
+                "test-gradient", "Gradiente", com.example.domain.model.MaskType.LINEAR_GRADIENT,
+                adjustments = com.example.domain.model.LocalMaskAdjustments(exposure = 0.4f, sharpness = 15f)
+            ))),
+            hdr = adjustments.hdr.copy(
             mode = HdrProcessingMode.HDR_TO_SDR, toneMappingAlgorithm = ToneMappingAlgorithm.BT2390_EETF,
             hdrExposureEv = 0.65f))
         val sdrOptions = ExportSettings(format = ExportFormat.PNG)

@@ -457,7 +457,9 @@ object HdrProcessingEngine {
                 }
             )
             val gradedSrgb = if (hasCoreCreativeEdits || overlayMaskId != null || (hasLut && hdrSettings.lutPolicy == HdrLutPolicy.SDR_CREATIVE_COMPRESSED)) {
-                engine.processFloatBufferSync(
+                if (bandTop != 0 || fullImageHeight != sourceLinear.height) {
+                    engine.processExportStripe(srgbEncoded, creativeOnlySettings, fullImageHeight, bandTop, checkCancellation)
+                } else engine.processFloatBufferSync(
                     source = srgbEncoded,
                     settings = creativeOnlySettings,
                     applyCropAndGeometry = false,

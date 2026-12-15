@@ -1,6 +1,10 @@
 package com.example
 
 import android.graphics.BitmapFactory
+import com.example.domain.model.*
+import com.example.restoration.FloatRestorationPatch
+import com.example.restoration.RestorationAssetStore
+import com.example.imageprocessing.ImageProcessingEngine
 import com.example.domain.model.GainMapMetadata
 import com.example.hdr.UltraHdrCodec
 import org.junit.Assert.*
@@ -39,9 +43,17 @@ class PhStudio18AndroidGainmapTest {
             hdr.b[i] = sample * 0.7f
         }
         val asset = store.saveFloatHdrAsset(hdr)
+        val patches = RestorationAssetStore(ctx)
+        val bounds = NormalizedRect(0.25f, 0.25f, 0.75f, 0.75f)
+        val patchId = patches.savePatch(FloatRestorationPatch(2, 2, bounds,
+            FloatArray(4) { 0.65f }, FloatArray(4) { 0.45f }, FloatArray(4) { 0.3f }, FloatArray(4) { 1f }))
         try {
             val edits = com.example.domain.model.AdjustmentSettings(
-                light = com.example.domain.model.LightAdjustments(contrast = 15f),
+                light = LightAdjustments(contrast = 15f),
+                masks = MaskSettings(listOf(MaskLayer("gradient", "Gradiente", MaskType.LINEAR_GRADIENT,
+                    adjustments = LocalMaskAdjustments(exposure = 0.4f, sharpness = 15f)))),
+                restoration = RestorationSettings(listOf(RestorationOperation("patch", "Retoque",
+                    RestorationToolType.entries.first(), committedPatchAssetId = patchId, patchBoundsNorm = bounds))),
                 crop = com.example.domain.model.CropSettings(rotationDegrees = 90, flipHorizontal = true),
                 optical = com.example.domain.model.OpticalCorrectionSettings(
                     enabled = true,
@@ -60,7 +72,7 @@ class PhStudio18AndroidGainmapTest {
             val file = files.newFile()
             com.example.export.StreamingHdrExport.encode(ctx.cacheDir,
                 com.example.export.StreamingHdrExport.Plan(129, 95, asset, store, edits, settings),
-                file, {}, {})
+                file, {}, {}, ImageProcessingEngine(restorationAssetResolver = patches))
             val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
             try {
                 assertEquals(95, bitmap.width)
@@ -70,7 +82,10 @@ class PhStudio18AndroidGainmapTest {
                 assertTrue(bitmap.hasGainmap())
                 assertTrue(requireNotNull(bitmap.gainmap).ratioMax[0] > 1f)
             } finally { bitmap.recycle() }
-        } finally { store.deleteAsset(asset) }
+        } finally {
+            patches.deletePatch(patchId)
+            store.deleteAsset(asset)
+        }
     }
 
     private fun assertIsoGainmap(metadata: GainMapMetadata, expectedMax: FloatArray) {

@@ -22,3 +22,7 @@ A rota Ultra HDR aceita ajustes globais de luz, cor, curvas, HSL, color grading 
 ### Correcao optica
 
 Ultra HDR em faixas aceita compensacao de vinheta com coordenadas globais, distorcao de lente e aberracao cromatica lateral. O teste JVM compara Lanczos em disco e em memoria com amostras HDR acima de 1.0. O teste no Galaxy S25 Ultra combina as tres correcoes com contraste, rotacao e espelhamento. A remocao de franjas continua na rota anterior.
+
+### Mascaras manuais e restauracao
+
+A rota Ultra HDR em faixas aplica mascaras manuais e patches de restauracao ja gravados no projeto. As coordenadas sao globais e a nitidez local usa halo cumulativo. Mascaras de IA e desfoque de fundo permanecem na rota anterior. O teste JVM compara o gradiente e a nitidez pixel a pixel com a rota integral. O teste no Galaxy combina um gradiente com um patch que atravessa faixas e confirma a leitura do mapa de ganho exportado.
