@@ -17,7 +17,7 @@ class PhStudio18OutOfCoreTest {
     @get:Rule val files = TemporaryFolder()
 
     @Test fun seekableDngRowsMatchDecoderAndDevelopedInterior() {
-        for (linear in listOf(false, true)) for (order in listOf(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN)) for (compression in listOf(1, 8)) {
+        for (linear in listOf(false, true)) for (order in listOf(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN)) for (compression in listOf(1, 7, 8)) {
             val bytes = DngTestFixtureBuilder.buildDngBytes(width = 41, height = 74, bitDepth = 16,
                 isLinearDng = linear, order = order, compression = compression)
             val file = files.newFile().apply { writeBytes(bytes) }

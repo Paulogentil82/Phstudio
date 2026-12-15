@@ -113,7 +113,8 @@ object LosslessJpegDecoder {
         val samples: IntArray // interleaved: (y * width + x) * components + c
     )
 
-    fun decode(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): DecodedLjpeg {
+    fun decode(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset,
+               maxSamples: Int = Int.MAX_VALUE): DecodedLjpeg {
         val end = offset + length
         if (offset < 0 || length < 4 || end > bytes.size) {
             throw RawDecodeException("Segmento Lossless JPEG truncado.")
@@ -223,7 +224,9 @@ object LosslessJpegDecoder {
             throw RawDecodeException("Fluxo Lossless JPEG (SOF3/SOS) incompleto.")
         }
 
-        val totalSamples = Math.multiplyExact(Math.multiplyExact(width, height), numComponents)
+        val sampleCount = width.toLong() * height * numComponents
+        if (sampleCount > maxSamples) throw RawDecodeException("Segmento JPEG sem perdas excede o limite de amostras.")
+        val totalSamples = sampleCount.toInt()
         val out = IntArray(totalSamples)
         val reader = BitReader(bytes, sosStart, end)
         val initPred = 1 shl (precision - pointTransform - 1)

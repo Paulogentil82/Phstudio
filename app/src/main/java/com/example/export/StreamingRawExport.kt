@@ -10,7 +10,7 @@ import java.io.File
 import java.nio.channels.FileChannel
 import kotlin.math.roundToInt
 
-/** Original-size SDR export from seekable uncompressed DNG strips. */
+/** Original-size SDR export from seekable DNG strips. */
 internal object StreamingRawExport {
     data class Plan(val uri: Uri, val width: Int, val height: Int, val edits: AdjustmentSettings, val settings: ExportSettings)
 

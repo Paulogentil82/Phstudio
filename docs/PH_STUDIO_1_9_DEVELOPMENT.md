@@ -34,3 +34,9 @@ A exportacao Ultra HDR em faixas inclui os efeitos espaciais e a reducao de ruid
 ### Mascaras de IA e desfoque de fundo
 
 A exportacao por faixas usa as mascaras de IA salvas no projeto. O halo inclui o refinamento guiado, as duas passagens do desfoque e a nitidez local, somados por camada. Se a sobreposicao exceder o limite da faixa, a exportacao segue pela rota anterior. O teste no Galaxy usou uma mascara de IA persistida com alfa sintetico, suavizacao das bordas e desfoque de fundo. A comparacao JVM com a rota integral inclui desfoque numa mascara manual.
+
+### DNG JPEG sem perdas
+
+A exportacao RAW em fluxo reconhece DNG Compression=7 (JPEG lossless SOF3) em tiras independentes, com 8 a 16 bits, orientacao normal, sem recorte do sensor ou opcodes. Cada tira tem limite de 1.048.576 amostras e 3 MiB comprimidos, alem do limite de tamanho descompactado. O cabeçalho JPEG e validado antes de alocar amostras acima do limite. DNG com JPEG sem perdas em mosaicos TIFF ou tiras maiores segue na rota anterior.
+
+No Galaxy S25 Ultra, o teste gerou um Bayer de 14 bits com 125 tiras de JPEG sem perdas. Comparou amostras cruas ao cruzar duas tiras, confirmou a selecao da rota em fluxo pelo exportador e validou a saida PNG de 4000 x 3000 pixels. A imagem de teste e sintetica.

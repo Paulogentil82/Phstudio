@@ -447,7 +447,7 @@ object DngBinaryDecoderBackend {
         )
     }
 
-    /** A seekable uncompressed strip layout. Sensor rows are decoded on demand. */
+    /** Seekable strip layout with sensor rows decoded on demand. */
     internal class StripSource(val width: Int, val height: Int, val read: (Int, Int) -> RawDecodedFrame)
 
     internal fun openStrips(channel: java.nio.channels.FileChannel): StripSource? {
@@ -462,11 +462,12 @@ object DngBinaryDecoderBackend {
         fun ints(id: Int) = p.reader.readInts(tags[id])
         val compression = p.compressionCode
         val predictor = ints(TAG_PREDICTOR).firstOrNull() ?: 1
-        if (compression !in setOf(1, 8, 32946) || meta.orientation != 1 || meta.bitDepth !in setOf(8, 16) ||
+        if (compression !in setOf(1, 7, 8, 32946) || meta.orientation != 1 ||
+            (if (compression == 7) meta.bitDepth !in 8..16 else meta.bitDepth !in setOf(8, 16)) ||
             meta.opticalOpcodeIds.isNotEmpty() || (meta.isLinearDng && spp != 3) ||
             (!meta.isLinearDng && spp != 1) || TAG_TILE_OFFSETS in tags ||
             (ints(0x011c).firstOrNull() ?: 1) != 1 || (ints(0x010a).firstOrNull() ?: 1) != 1 ||
-            (predictor != 1 && (compression == 1 || predictor != 2)) || ints(TAG_BITS_PER_SAMPLE).any { it != meta.bitDepth } ||
+            (predictor != 1 && (compression !in setOf(8, 32946) || predictor != 2)) || ints(TAG_BITS_PER_SAMPLE).any { it != meta.bitDepth } ||
             (meta.activeArea.isNotEmpty() && meta.activeArea != listOf(0, 0, h, w)) ||
             meta.defaultCropOrigin.any { it != 0f } ||
             (meta.defaultCropSize.isNotEmpty() && meta.defaultCropSize != listOf(w.toFloat(), h.toFloat()))) return null
@@ -476,10 +477,12 @@ object DngBinaryDecoderBackend {
         if (rowsPerStrip <= 0 || offsets.size != (h - 1) / rowsPerStrip + 1 || counts.size != offsets.size) return null
         val pitch = w * spp * (meta.bitDepth / 8)
         for (i in offsets.indices) {
-            val n = min(rowsPerStrip, h - i * rowsPerStrip).toLong() * pitch
+            val stripSamples = min(rowsPerStrip, h - i * rowsPerStrip).toLong() * w * spp
+            val n = (stripSamples * meta.bitDepth + 7) / 8
             if (offsets[i] < 0 || counts[i] <= 0 || offsets[i].toLong() + counts[i] > bytes.size) return null
             if (compression == 1 && counts[i] < n) return null
             if (compression != 1 && (n > 2 * 1024 * 1024 || counts[i] > 3 * 1024 * 1024)) return null
+            if (compression == 7 && stripSamples > 1_048_576) return null
         }
         val linearization = ints(TAG_LINEARIZATION_TABLE).takeIf { it.isNotEmpty() }
         val stripMeta = meta.copy(activeArea = emptyList(), defaultCropSize = emptyList(), defaultCropOrigin = emptyList())
@@ -502,7 +505,16 @@ object DngBinaryDecoderBackend {
                         val start = offsets[stripIndex]
                         val packed = bytes.copyOfRange(start, start + counts[stripIndex])
                         val stripHeight = min(rowsPerStrip, h - stripIndex * rowsPerStrip)
-                        cachedSamples = decodeChunk(packed, 0, packed.size, w, stripHeight,
+                        cachedSamples = if (compression == 7) {
+                            val decoded = LosslessJpegDecoder.decode(packed, maxSamples = w * stripHeight * spp)
+                            val ordinary = decoded.width == w && decoded.components == spp
+                            val pairedCfa = spp == 1 && decoded.components == 2 && decoded.width * 2 == w
+                            if ((!ordinary && !pairedCfa) || decoded.height != stripHeight ||
+                                decoded.precision != meta.bitDepth) {
+                                throw RawDecodeException("Dimensões ou precisão da tira JPEG DNG incompatíveis.")
+                            }
+                            decoded.samples
+                        } else decodeChunk(packed, 0, packed.size, w, stripHeight,
                             spp, meta.bitDepth, compression, predictor, p.reader.littleEndian)
                         cachedIndex = stripIndex
                     }
