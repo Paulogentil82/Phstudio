@@ -18,6 +18,17 @@ class PhStudio18AndroidGainmapTest {
     @get:Rule val files = TemporaryFolder(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
 
     @Test fun skiaReadsIsoMetadataWithXmpDisabled() {
+        assertIsoGainmap(GainMapMetadata(), floatArrayOf(4f, 4f, 4f))
+    }
+
+    @Test fun skiaReadsDistinctIsoRatiosForAllThreeChannels() {
+        assertIsoGainmap(
+            GainMapMetadata(isMultiChannel = true, gainMapMaxR = 1f, gainMapMaxG = 2f, gainMapMaxB = 3f),
+            floatArrayOf(2f, 4f, 8f)
+        )
+    }
+
+    private fun assertIsoGainmap(metadata: GainMapMetadata, expectedMax: FloatArray) {
         val base = files.newFile()
         val gain = files.newFile()
         fun writeJpeg(file: java.io.File, width: Int, height: Int) {
@@ -28,7 +39,7 @@ class PhStudio18AndroidGainmapTest {
         writeJpeg(base, 64, 40)
         writeJpeg(gain, 16, 10)
         val file = files.newFile()
-        UltraHdrCodec.writeContainer(base, gain, GainMapMetadata(), file, null) {}
+        UltraHdrCodec.writeContainer(base, gain, metadata, file, null) {}
         val bytes = file.readBytes()
         val ascii = String(bytes, Charsets.ISO_8859_1)
         val header = "http://ns.adobe.com/xap/1.0/"
@@ -39,7 +50,7 @@ class PhStudio18AndroidGainmapTest {
             val decoded = requireNotNull(bitmap.gainmap)
             assertEquals(16, decoded.gainmapContents.width)
             assertEquals(10, decoded.gainmapContents.height)
-            assertEquals(4f, decoded.ratioMax[0], 0.001f)
+            assertArrayEquals(expectedMax, decoded.ratioMax, 0.001f)
         } finally { bitmap.recycle() }
     }
 }
