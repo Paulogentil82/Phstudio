@@ -775,26 +775,26 @@ class ImageExporter(
             )
         )
 
-        val render = com.example.hdr.HdrProcessingEngine.process(
-            sourceLinear = sourceLinear,
-            settings = exportAdj,
-            creativeEngine = engine,
-            activeLut = activeLut,
-            displaySpace = outputColorSpace,
-            applyCropAndGeometry = true,
-            resamplingQuality = com.example.domain.model.OpticalResamplingQuality.LANCZOS_EXPORT,
-            regenerateGainMap = (settings.format == ExportFormat.ULTRA_HDR_JPEG),
-            maxGainMapLongEdge = 1024
-        ) { frac -> onProgress(0.33f + frac * 0.42f) }
+        val render = withContext(Dispatchers.Default) {
+            com.example.hdr.HdrProcessingEngine.renderLinear(
+                sourceLinear = sourceLinear,
+                settings = exportAdj,
+                creativeEngine = engine,
+                activeLut = activeLut,
+                applyCropAndGeometry = true,
+                resamplingQuality = com.example.domain.model.OpticalResamplingQuality.LANCZOS_EXPORT,
+                checkCancellation = cancelCheck
+            ) { frac -> onProgress(0.33f + frac * 0.42f) }
+        }
 
         val iccBytes = if (settings.embedIccProfile && (outputColorSpace != com.example.domain.model.HdrColorSpace.SRGB || settings.format == ExportFormat.ULTRA_HDR_JPEG || settings.format.isHighBitDepth16)) {
             com.example.hdr.IccProfileManager.generateIccProfile(outputColorSpace)
         } else null
 
         if (settings.format == ExportFormat.ULTRA_HDR_JPEG) {
-            var sdrBmp = render.sdrBitmap
-            var gainMap = render.regeneratedGainMap
-                ?: com.example.hdr.GainMapProcessor.generateGainMap(render.sdrLinearBuffer, render.hdrLinearBuffer)
+            val gainMap = com.example.hdr.GainMapProcessor.generateGainMap(render.sdr, render.hdr,
+                checkCancellation = cancelCheck)
+            var sdrBmp = render.sdr.toSdrBitmap(outputColorSpace, exportAdj.hdr.gamutMappingIntent, cancelCheck)
 
             if (targetMaxEdge != null && max(sdrBmp.width, sdrBmp.height) > targetMaxEdge) {
                 val scale = targetMaxEdge.toFloat() / max(sdrBmp.width, sdrBmp.height).toFloat()
@@ -809,7 +809,6 @@ class ImageExporter(
                 drawWatermark(mutable, settings.watermarkText.trim())
                 sdrBmp = mutable
             }
-            if (render.previewBitmap !== render.sdrBitmap) render.previewBitmap.recycle()
 
             return RenderedExportPayload(
                 floatBuffer = null,
@@ -823,7 +822,7 @@ class ImageExporter(
         }
 
         // Convert SDR tone-mapped linear buffer to requested outputColorSpace with gamut mapping for 16-bit PNG/TIFF or 8-bit JPEG
-        val targetLinear = render.sdrLinearBuffer.convertLinearSpaceTo(outputColorSpace, cancelCheck)
+        val targetLinear = render.sdr.convertLinearSpaceTo(outputColorSpace, cancelCheck)
         val encodedFloat = FloatRgbBuffer.allocate(targetLinear.width, targetLinear.height, sourceBitDepth = 16)
         val mapped = FloatArray(3)
         val dstTf = outputColorSpace.defaultTransfer
@@ -836,8 +835,6 @@ class ImageExporter(
             encodedFloat.g[i] = com.example.hdr.ColorManagementEngine.fromLinear(mapped[1].toDouble(), dstTf).toFloat().coerceIn(0f, 1f)
             encodedFloat.b[i] = com.example.hdr.ColorManagementEngine.fromLinear(mapped[2].toDouble(), dstTf).toFloat().coerceIn(0f, 1f)
         }
-        render.sdrBitmap.recycle()
-        if (render.previewBitmap !== render.sdrBitmap) render.previewBitmap.recycle()
 
         val resizedFloat = if (targetMaxEdge != null) encodedFloat.downsampleToMaxEdge(targetMaxEdge) else encodedFloat
         if (targetMaxEdge == null) {

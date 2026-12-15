@@ -108,6 +108,91 @@ object HdrProcessingEngine {
         checkCancellation: () -> Unit = {},
         onProgress: ((Float) -> Unit)? = null
     ): HdrRenderResult {
+        val (hdrOutputLinear, sdrOutputLinear) = renderLinear(
+            sourceLinear, settings, creativeEngine, activeLut, applyCropAndGeometry,
+            overlayMaskId, overlayMode, resamplingQuality, checkCancellation, onProgress
+        )
+        val hdrSettings = settings.hdr
+
+        // 7. Compute extended HDR histogram on final HDR linear output
+        val gamutCheckTarget = if (hdrSettings.softProofing.enabled) {
+            hdrSettings.softProofing.targetColorSpace
+        } else {
+            displaySpace
+        }
+        val histogram = HdrHistogramProcessor.analyze(
+            buffer = hdrOutputLinear,
+            gamutCheckSpace = gamutCheckTarget,
+            hdrCeilingStops = hdrSettings.maxLuminanceStops
+        )
+
+        // 8. Regenerate fresh pixel-aligned Ultra HDR gain map whenever HDR content exists
+        val regeneratedGainMap: DecodedGainMap? = if (
+            regenerateGainMap &&
+            hdrSettings.mode != HdrProcessingMode.HDR_TO_SDR &&
+            hdrSettings.mode != HdrProcessingMode.SDR &&
+            hdrOutputLinear.hasExtendedHdrValues()
+        ) {
+            GainMapProcessor.generateGainMap(
+                sdrLinear = sdrOutputLinear,
+                hdrLinear = hdrOutputLinear,
+                maxGainMapLongEdge = maxGainMapLongEdge,
+                multiChannel = false,
+                checkCancellation = checkCancellation
+            )
+        } else null
+
+        // 9. Build SDR compatibility bitmap + preview bitmap (with optional Soft Proofing & diagnostic overlays)
+        val sdrBitmap = sdrOutputLinear.toSdrBitmap(
+            targetDisplaySpace = displaySpace,
+            gamutIntent = hdrSettings.gamutMappingIntent,
+            checkCancellation = checkCancellation
+        )
+
+        var softProofStats: SoftProofingStats? = null
+        val previewBitmap: Bitmap = if (hdrSettings.softProofing.enabled ||
+            hdrSettings.showClippingOverlay ||
+            hdrSettings.showOutOfGamutOverlay
+        ) {
+            val res = renderPreviewWithDiagnostics(
+                hdrBuf = hdrOutputLinear,
+                sdrBuf = sdrOutputLinear,
+                hdrSettings = hdrSettings,
+                displaySpace = displaySpace,
+                checkCancellation = checkCancellation
+            )
+            softProofStats = res.second
+            res.first
+        } else {
+            sdrBitmap
+        }
+
+        onProgress?.invoke(1.0f)
+        return HdrRenderResult(
+            hdrLinearBuffer = hdrOutputLinear,
+            sdrLinearBuffer = sdrOutputLinear,
+            sdrBitmap = sdrBitmap,
+            previewBitmap = previewBitmap,
+            regeneratedGainMap = regeneratedGainMap,
+            histogram = histogram,
+            softProofingStats = softProofStats
+        )
+    }
+
+    internal data class LinearRender(val hdr: HdrImageBuffer, val sdr: HdrImageBuffer)
+
+    internal fun renderLinear(
+        sourceLinear: HdrImageBuffer,
+        settings: AdjustmentSettings,
+        creativeEngine: ImageProcessingEngine?,
+        activeLut: ParsedCubeLut?,
+        applyCropAndGeometry: Boolean,
+        overlayMaskId: String? = null,
+        overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
+        resamplingQuality: OpticalResamplingQuality,
+        checkCancellation: () -> Unit,
+        onProgress: ((Float) -> Unit)? = null
+    ): LinearRender {
         checkCancellation()
         onProgress?.invoke(0.05f)
 
@@ -405,69 +490,7 @@ object HdrProcessingEngine {
         }
         onProgress?.invoke(0.82f)
 
-        // 7. Compute extended HDR histogram on final HDR linear output
-        val gamutCheckTarget = if (hdrSettings.softProofing.enabled) {
-            hdrSettings.softProofing.targetColorSpace
-        } else {
-            displaySpace
-        }
-        val histogram = HdrHistogramProcessor.analyze(
-            buffer = hdrOutputLinear,
-            gamutCheckSpace = gamutCheckTarget,
-            hdrCeilingStops = hdrSettings.maxLuminanceStops
-        )
-
-        // 8. Regenerate fresh pixel-aligned Ultra HDR gain map whenever HDR content exists
-        val regeneratedGainMap: DecodedGainMap? = if (
-            regenerateGainMap &&
-            hdrSettings.mode != HdrProcessingMode.HDR_TO_SDR &&
-            hdrSettings.mode != HdrProcessingMode.SDR &&
-            hdrOutputLinear.hasExtendedHdrValues()
-        ) {
-            GainMapProcessor.generateGainMap(
-                sdrLinear = sdrOutputLinear,
-                hdrLinear = hdrOutputLinear,
-                maxGainMapLongEdge = maxGainMapLongEdge,
-                multiChannel = false,
-                checkCancellation = checkCancellation
-            )
-        } else null
-
-        // 9. Build SDR compatibility bitmap + preview bitmap (with optional Soft Proofing & diagnostic overlays)
-        val sdrBitmap = sdrOutputLinear.toSdrBitmap(
-            targetDisplaySpace = displaySpace,
-            gamutIntent = hdrSettings.gamutMappingIntent,
-            checkCancellation = checkCancellation
-        )
-
-        var softProofStats: SoftProofingStats? = null
-        val previewBitmap: Bitmap = if (hdrSettings.softProofing.enabled ||
-            hdrSettings.showClippingOverlay ||
-            hdrSettings.showOutOfGamutOverlay
-        ) {
-            val res = renderPreviewWithDiagnostics(
-                hdrBuf = hdrOutputLinear,
-                sdrBuf = sdrOutputLinear,
-                hdrSettings = hdrSettings,
-                displaySpace = displaySpace,
-                checkCancellation = checkCancellation
-            )
-            softProofStats = res.second
-            res.first
-        } else {
-            sdrBitmap
-        }
-
-        onProgress?.invoke(1.0f)
-        return HdrRenderResult(
-            hdrLinearBuffer = hdrOutputLinear,
-            sdrLinearBuffer = sdrOutputLinear,
-            sdrBitmap = sdrBitmap,
-            previewBitmap = previewBitmap,
-            regeneratedGainMap = regeneratedGainMap,
-            histogram = histogram,
-            softProofingStats = softProofStats
-        )
+        return LinearRender(hdrOutputLinear, sdrOutputLinear)
     }
 
     private fun applyExtendedRangeLut(

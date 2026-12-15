@@ -234,31 +234,40 @@ class HdrImageBuffer(
         gamutIntent: GamutMappingIntent = GamutMappingIntent.HUE_PRESERVING_GAMUT,
         checkCancellation: () -> Unit = {}
     ): Bitmap {
-        val pixels = IntArray(pixelCount)
+        val pixels = IntArray(width)
         val mat = ColorManagementEngine.getConversionMatrixFloat(colorSpace, targetDisplaySpace)
         val isLinear = transferFunction == HdrTransferFunction.LINEAR
         val mapped = FloatArray(3)
         val dstTf = targetDisplaySpace.defaultTransfer
-        for (i in 0 until pixelCount) {
-            if ((i and 65535) == 0) checkCancellation()
-            val lr = if (isLinear) r[i] else ColorManagementEngine.toLinear(r[i].toDouble(), transferFunction).toFloat()
-            val lg = if (isLinear) g[i] else ColorManagementEngine.toLinear(g[i].toDouble(), transferFunction).toFloat()
-            val lb = if (isLinear) b[i] else ColorManagementEngine.toLinear(b[i].toDouble(), transferFunction).toFloat()
-            val tr = mat[0] * lr + mat[1] * lg + mat[2] * lb
-            val tg = mat[3] * lr + mat[4] * lg + mat[5] * lb
-            val tb = mat[6] * lr + mat[7] * lg + mat[8] * lb
-            GamutMappingEngine.mapLinearPixel(tr, tg, tb, targetDisplaySpace, gamutIntent, mapped, upperLimit = 1.0f)
-            val er = ColorManagementEngine.fromLinear(mapped[0].toDouble(), dstTf)
-            val eg = ColorManagementEngine.fromLinear(mapped[1].toDouble(), dstTf)
-            val eb = ColorManagementEngine.fromLinear(mapped[2].toDouble(), dstTf)
-            val ri = (er * 255.0 + 0.5).toInt().coerceIn(0, 255)
-            val gi = (eg * 255.0 + 0.5).toInt().coerceIn(0, 255)
-            val bi = (eb * 255.0 + 0.5).toInt().coerceIn(0, 255)
-            pixels[i] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
-        }
+        checkCancellation()
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        bmp.setPixels(pixels, 0, width, 0, 0, width, height)
-        return bmp
+        try {
+            for (y in 0 until height) {
+                checkCancellation()
+                for (x in 0 until width) {
+                    val i = y * width + x
+                    val lr = if (isLinear) r[i] else ColorManagementEngine.toLinear(r[i].toDouble(), transferFunction).toFloat()
+                    val lg = if (isLinear) g[i] else ColorManagementEngine.toLinear(g[i].toDouble(), transferFunction).toFloat()
+                    val lb = if (isLinear) b[i] else ColorManagementEngine.toLinear(b[i].toDouble(), transferFunction).toFloat()
+                    val tr = mat[0] * lr + mat[1] * lg + mat[2] * lb
+                    val tg = mat[3] * lr + mat[4] * lg + mat[5] * lb
+                    val tb = mat[6] * lr + mat[7] * lg + mat[8] * lb
+                    GamutMappingEngine.mapLinearPixel(tr, tg, tb, targetDisplaySpace, gamutIntent, mapped, upperLimit = 1.0f)
+                    val er = ColorManagementEngine.fromLinear(mapped[0].toDouble(), dstTf)
+                    val eg = ColorManagementEngine.fromLinear(mapped[1].toDouble(), dstTf)
+                    val eb = ColorManagementEngine.fromLinear(mapped[2].toDouble(), dstTf)
+                    val ri = (er * 255.0 + 0.5).toInt().coerceIn(0, 255)
+                    val gi = (eg * 255.0 + 0.5).toInt().coerceIn(0, 255)
+                    val bi = (eb * 255.0 + 0.5).toInt().coerceIn(0, 255)
+                    pixels[x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+                }
+                bmp.setPixels(pixels, 0, width, 0, y, width, 1)
+            }
+            return bmp
+        } catch (failure: Throwable) {
+            bmp.recycle()
+            throw failure
+        }
     }
 
     /**
