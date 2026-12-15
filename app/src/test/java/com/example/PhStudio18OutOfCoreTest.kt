@@ -86,20 +86,24 @@ class PhStudio18OutOfCoreTest {
     @Test fun diskWarpMatchesLanczosAcrossCacheBoundaries() {
         val src = FloatRgbBuffer.allocate(271, 177)
         for (i in src.r.indices) {
-            src.r[i] = (i % 101) / 100f
+            src.r[i] = (i % 101) / 50f
             src.g[i] = (i % 71) / 70f
             src.b[i] = (i % 53) / 52f
         }
         val crop = CropSettings(rotationDegrees = 90, left = 0.03f, bottom = 0.97f)
-        val optics = OpticalCorrectionSettings()
+        val optics = OpticalCorrectionSettings(
+            enabled = true,
+            distortion = OpticalDistortionSettings(manualDistortion = 16f, autoCrop = false),
+            chromaticAberration = ChromaticAberrationSettings(enabled = true, redCyan = 12f, blueYellow = -8f)
+        )
         val geometry = GeometrySettings()
         val transform = OpticalCorrectionEngine.prepareTransform(src.width, src.height, optics, geometry, crop)
-        val expected = OpticalCorrectionEngine.applyComposedToFloatBufferSync(src, optics, geometry, crop)
+        val expected = OpticalCorrectionEngine.applyComposedToFloatBufferSync(src, optics, geometry, crop, allowExtendedRange = true)
         DiskRgbImage.create(files.root, src.width, src.height, 0).use { disk ->
             for (y in 0 until src.height) disk.writeRow(y, src, src.width*y)
             val row = FloatRgbBuffer.allocate(expected.width, 1)
             for (y in 0 until expected.height) {
-                disk.warpRow(transform, y, row)
+                disk.warpRow(transform, y, row, allowExtendedRange = true)
                 for ((a,b) in listOf(row.r to expected.r, row.g to expected.g, row.b to expected.b)) {
                     for (x in a.indices) assertEquals(b[y*expected.width+x], a[x], 0.00002f)
                 }

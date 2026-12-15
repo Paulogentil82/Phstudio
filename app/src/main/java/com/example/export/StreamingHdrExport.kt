@@ -31,7 +31,7 @@ internal object StreamingHdrExport {
             ExportFormat.PNG -> if (edits.hdr.mode != HdrProcessingMode.HDR_TO_SDR ||
                 !edits.copy(hdr = HdrDevelopmentSettings()).isNeutral()) return null
             ExportFormat.ULTRA_HDR_JPEG -> if (edits.hdr.mode != HdrProcessingMode.HDR ||
-                !edits.rawDevelopment.isNeutral() || !edits.optical.isNeutral() || !edits.effects.isNeutral() ||
+                !edits.rawDevelopment.isNeutral() || (edits.optical.enabled && !edits.optical.defringe.isNeutral()) || !edits.effects.isNeutral() ||
                 !edits.detail.isNeutral() || !edits.masks.isNeutral() || !edits.restoration.isNeutral() ||
                 !ColorManagementEngine.hasSamePrimaries(edits.hdr.workingColorSpace, HdrColorSpace.SRGB)) return null
             else -> return null
@@ -51,10 +51,10 @@ internal object StreamingHdrExport {
                     raster.readBand(top, minOf(bandRows, raster.height - top), checkCancellation),
                     edits, creativeEngine = engine, activeLut = null, applyCropAndGeometry = false,
                     resamplingQuality = OpticalResamplingQuality.LANCZOS_EXPORT, checkCancellation = checkCancellation,
-                    globalCreativeLuminance = global
+                    globalCreativeLuminance = global, bandTop = top, fullImageHeight = raster.height
                 )
             val hasCreative = !plan.edits.copy(hdr = HdrDevelopmentSettings(), crop = CropSettings(),
-                geometry = GeometrySettings()).isNeutral()
+                geometry = GeometrySettings(), optical = OpticalCorrectionSettings()).isNeutral()
             val creativePeak = if (hasCreative) (0 until raster.height step bandRows).maxOf {
                 prepare(it, baseEdits).maxLuminance(checkCancellation)
             } else null

@@ -294,7 +294,9 @@ object HdrProcessingEngine {
         resamplingQuality: OpticalResamplingQuality,
         checkCancellation: () -> Unit,
         onProgress: ((Float) -> Unit)? = null,
-        globalCreativeLuminance: Float? = null
+        globalCreativeLuminance: Float? = null,
+        bandTop: Int = 0,
+        fullImageHeight: Int = sourceLinear.height
     ): HdrImageBuffer {
         checkCancellation()
         onProgress?.invoke(0.05f)
@@ -507,9 +509,9 @@ object HdrProcessingEngine {
                 tileW = working.width,
                 tileH = working.height,
                 originX = 0,
-                originY = 0,
+                originY = bandTop,
                 fullW = working.width,
-                fullH = working.height,
+                fullH = fullImageHeight,
                 settings = settings.optical.vignette,
                 isAlreadyLinear = true
             )

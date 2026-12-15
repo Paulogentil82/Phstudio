@@ -43,6 +43,16 @@ class PhStudio18AndroidGainmapTest {
             val edits = com.example.domain.model.AdjustmentSettings(
                 light = com.example.domain.model.LightAdjustments(contrast = 15f),
                 crop = com.example.domain.model.CropSettings(rotationDegrees = 90, flipHorizontal = true),
+                optical = com.example.domain.model.OpticalCorrectionSettings(
+                    enabled = true,
+                    distortion = com.example.domain.model.OpticalDistortionSettings(
+                        manualDistortion = 12f, autoCrop = false
+                    ),
+                    chromaticAberration = com.example.domain.model.ChromaticAberrationSettings(
+                        enabled = true, redCyan = 12f, blueYellow = -8f
+                    ),
+                    vignette = com.example.domain.model.OpticalVignetteSettings(enabled = true, amount = 15f)
+                ),
                 hdr = com.example.domain.model.HdrDevelopmentSettings(
                 enabled = true, mode = com.example.domain.model.HdrProcessingMode.HDR, hdrAssetId = asset
             ))

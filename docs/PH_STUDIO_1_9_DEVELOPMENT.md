@@ -18,3 +18,7 @@ A nova rota usa um ativo HDR mesclado e persistido, modo HDR, primarias sRGB, re
 ### Geometria e ajustes globais
 
 A rota Ultra HDR aceita ajustes globais de luz, cor, curvas, HSL, color grading e LUT, alem de recorte e geometria. Um pico global mantem a base criativa consistente entre as faixas. A geometria usa um raster intermediario em disco e Lanczos-3 com faixa estendida. O JPEG base e o mapa de ganho usam a mesma imagem transformada. Efeitos espaciais, detalhe, mascaras, restauracao e correcoes opticas ainda usam a rota anterior. O teste de dispositivo inclui contraste, rotacao de 90 graus, espelhamento e dimensoes coincidentes do JPEG e do mapa.
+
+### Correcao optica
+
+Ultra HDR em faixas aceita compensacao de vinheta com coordenadas globais, distorcao de lente e aberracao cromatica lateral. O teste JVM compara Lanczos em disco e em memoria com amostras HDR acima de 1.0. O teste no Galaxy S25 Ultra combina as tres correcoes com contraste, rotacao e espelhamento. A remocao de franjas continua na rota anterior.
