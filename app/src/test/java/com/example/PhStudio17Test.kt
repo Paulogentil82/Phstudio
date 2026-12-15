@@ -68,6 +68,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertArrayEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -643,6 +644,15 @@ class PhStudio17Test {
         val hdrBuf = buildSyntheticHdrBuffer(80, 60, peakLinear = 4.0f)
         val assetId = hdrStore.saveFloatHdrAsset(hdrBuf)
         assertTrue(hdrStore.hasAsset(assetId))
+        hdrStore.openFloatHdrRaster(assetId, ctx.cacheDir).use { raster ->
+            assertEquals(hdrBuf.maxLuminance(), raster.maxLuminance(), 0f)
+            val y = hdrBuf.height - 2
+            val band = raster.readBand(y, 2)
+            val start = y * hdrBuf.width
+            assertArrayEquals(hdrBuf.r.copyOfRange(start, hdrBuf.pixelCount), band.r, 0f)
+            assertArrayEquals(hdrBuf.g.copyOfRange(start, hdrBuf.pixelCount), band.g, 0f)
+            assertArrayEquals(hdrBuf.b.copyOfRange(start, hdrBuf.pixelCount), band.b, 0f)
+        }
         val reloaded = hdrStore.loadFloatHdrAsset(assetId)
         assertNotNull(reloaded)
         assertEquals(hdrBuf.maxChannelValue(), reloaded!!.maxChannelValue(), 1e-4f)

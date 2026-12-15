@@ -83,6 +83,15 @@ class HdrAssetStore(context: Context, private val moshi: Moshi) {
         }.getOrNull()
     }
 
+    internal fun openFloatHdrRaster(assetId: String, scratchDirectory: File, checkCancellation: () -> Unit = {}): HdrDiskRaster {
+        require(File(assetId).name == assetId && assetId.isNotBlank())
+        val file = File(dir, "$assetId.phhdr")
+        DataInputStream(BufferedInputStream(GZIPInputStream(FileInputStream(file)))).use { input ->
+            require(input.readInt() == MAGIC_PHHDR && input.readInt() == VERSION_1)
+            return HdrDiskRaster.spool(input, scratchDirectory, checkCancellation)
+        }
+    }
+
     /** Persists a [DecodedGainMap] alongside its validated [GainMapMetadata]. */
     fun saveGainMapAsset(gainMap: DecodedGainMap, preferredId: String? = null): String {
         val id = preferredId?.takeIf { it.isNotBlank() } ?: "gm_${UUID.randomUUID().toString().take(12)}"
