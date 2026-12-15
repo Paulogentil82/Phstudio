@@ -9,6 +9,13 @@ plugins {
 }
 
 android {
+  ndkVersion = "28.2.13676358"
+  externalNativeBuild {
+    cmake {
+      path = file("src/main/cpp/CMakeLists.txt")
+      version = "3.22.1"
+    }
+  }
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 

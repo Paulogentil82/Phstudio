@@ -64,7 +64,10 @@ class ImageExporter(
         val height: Int,
         val regeneratedGainMap: com.example.hdr.DecodedGainMap? = null,
         val outputColorSpace: com.example.domain.model.HdrColorSpace = com.example.domain.model.HdrColorSpace.SRGB,
-        val iccProfileBytes: ByteArray? = null
+        val iccProfileBytes: ByteArray? = null,
+        val rawStripPlan: StreamingRawExport.Plan? = null,
+        val streamingPngPlan: StreamingPngExport.Plan? = null,
+        val streamingProgress: ((Float) -> Unit)? = null
     ) {
         fun release() {
             bitmap?.recycle()
@@ -336,6 +339,21 @@ class ImageExporter(
 
         // Explicit custom lens profile integrity guard: never silently drop a deleted custom profile on export!
         engine.validateLensProfileStrict(adjustments)
+
+        // PH 1.8 foundation: the planner admits only verified-by-header baseline JPEG
+        // inputs and coordinate-independent SDR operations. All other projects retain v1.7.
+        StreamingRawExport.plan(context, project, adjustments, settings)?.let { plan ->
+            return RenderedExportPayload(null, null, plan.width, plan.height, rawStripPlan = plan,
+                streamingProgress = { fraction -> onProgress(0.2f + 0.71f * fraction) })
+        }
+        StreamingPngExport.planOrNull(context, project, adjustments, settings)?.let { plan ->
+            onProgress(0.20f)
+            return RenderedExportPayload(
+                floatBuffer = null, bitmap = null, width = plan.transform.outWidth, height = plan.transform.outHeight,
+                streamingPngPlan = plan, iccProfileBytes = plan.icc,
+                streamingProgress = { fraction -> onProgress(0.85f + fraction * 0.06f) }
+            )
+        }
 
         val effectiveColorSpace = resolveEffectiveOutputColorSpace(settings)
         val wantsHdrPipeline = settings.format == ExportFormat.ULTRA_HDR_JPEG ||
@@ -865,31 +883,72 @@ class ImageExporter(
         sourceUriForExif: Uri? = null,
         stripGps: Boolean = true
     ): Boolean {
+        payload.rawStripPlan?.let { plan ->
+            val ctx = coroutineContext
+            StreamingRawExport.encode(context, engine, plan, file, { ctx.ensureActive() }, payload.streamingProgress ?: {})
+            return false
+        }
+        payload.streamingPngPlan?.let { plan ->
+            val exportContext = coroutineContext
+            StreamingPngExport.encode(
+                context = context, engine = engine, plan = plan, outputFile = file,
+                checkCancellation = { exportContext.ensureActive() },
+                onProgress = payload.streamingProgress ?: {}
+            )
+            return false // standard SDR PNG, not Ultra HDR
+        }
         if (format == ExportFormat.ULTRA_HDR_JPEG) {
             val bitmap = payload.bitmap ?: error("Imagem base SDR indisponível para Ultra HDR.")
             val gainMap = payload.regeneratedGainMap ?: error("Gain map Ultra HDR não foi gerado.")
             val primaryTemp = createUniqueTempFile("jpg")
-            val ultraBytes = try {
-                FileOutputStream(primaryTemp).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(75, 100), out)
+            val ctx = coroutineContext
+            try {
+                primaryTemp.outputStream().buffered().use { out ->
+                    // getPixels converts wide-gamut Android bitmaps to sRGB. Preserve the existing
+                    // wide-gamut bitmap codec for those exports.
+                    if (bitmap.width.toLong() * bitmap.height >= 1_000_000 && payload.outputColorSpace == com.example.domain.model.HdrColorSpace.SRGB) {
+                        val pixels = IntArray(bitmap.width)
+                        StreamingJpegEncoder(out) { y, row ->
+                            ctx.ensureActive()
+                            bitmap.getPixels(pixels, 0, pixels.size, 0, y, pixels.size, 1)
+                            for (x in pixels.indices) {
+                                row[3*x] = (pixels[x] ushr 16).toByte()
+                                row[3*x+1] = (pixels[x] ushr 8).toByte()
+                                row[3*x+2] = pixels[x].toByte()
+                            }
+                        }.encode(bitmap.width, bitmap.height, quality.coerceIn(75, 100))
+                    } else {
+                        check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(75, 100), out))
+                    }
                 }
-                if (sourceUriForExif != null) {
-                    copyExifMetadata(sourceUriForExif, primaryTemp, stripGps)
+                if (sourceUriForExif != null) copyExifMetadata(sourceUriForExif, primaryTemp, stripGps)
+                val gainFile = createUniqueTempFile("jpg")
+                try {
+                    gainFile.outputStream().buffered().use { out ->
+                        if (gainMap.pixelCount < 65536) {
+                            val gm = gainMap.toGainMapBitmap()
+                            try { check(gm.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(85, 98), out)) }
+                            finally { gm.recycle() }
+                        } else StreamingJpegEncoder(out) { y, row ->
+                            ctx.ensureActive()
+                            fun encode(v: Float) = (v.coerceIn(0f, 1f) * 255 + 0.5f).toInt().toByte()
+                            for (x in 0 until gainMap.width) {
+                                val i = y * gainMap.width + x
+                                val r = encode(gainMap.r[i])
+                                row[3*x] = r
+                                row[3*x+1] = if (gainMap.isMultiChannel) encode(gainMap.g[i]) else r
+                                row[3*x+2] = if (gainMap.isMultiChannel) encode(gainMap.b[i]) else r
+                            }
+                        }.encode(gainMap.width, gainMap.height, quality.coerceIn(85, 98))
+                    }
+                    com.example.hdr.UltraHdrCodec.writeContainer(primaryTemp, gainFile, gainMap.metadata,
+                        file, payload.iccProfileBytes) { ctx.ensureActive() }
+                } finally {
+                    gainFile.delete()
                 }
-                com.example.hdr.UltraHdrCodec.encodeUltraHdrFromPrimaryJpeg(
-                    primaryJpegInput = primaryTemp.readBytes(),
-                    gainMap = gainMap,
-                    gainMapQuality = quality.coerceIn(85, 98),
-                    iccProfile = payload.iccProfileBytes
-                )
             } finally {
                 primaryTemp.delete()
             }
-            // Verify Ultra HDR structure right after encoding (never export a broken/mislabeled Ultra HDR!)
-            if (!com.example.hdr.UltraHdrCodec.verifyUltraHdrBytes(ultraBytes)) {
-                error("Falha na verificação pós-exportação do gain map Ultra HDR.")
-            }
-            file.writeBytes(ultraBytes)
             return true
         }
         if (format == ExportFormat.PNG_16BIT) {

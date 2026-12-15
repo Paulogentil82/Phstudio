@@ -8,6 +8,10 @@ import com.example.domain.model.GainMapMetadata
 import com.example.domain.model.HdrColorSpace
 import com.example.domain.model.HdrImageMetadata
 import com.example.domain.model.HdrSourceKind
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.RandomAccessFile
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -266,6 +270,110 @@ object UltraHdrCodec {
     // XMP & MPF PARSING / GENERATION HELPERS
     // =========================================================================
 
+    /** Writes only small metadata segments in memory. The primary and gain JPEG stay on disk. */
+    internal fun writeContainer(
+        primary: File, gain: File, metadata: GainMapMetadata, output: File, icc: ByteArray?,
+        checkCancellation: () -> Unit
+    ) {
+        require(metadata.isValid() && !metadata.baseRenditionIsHdr)
+        val soi = byteArrayOf(0xff.toByte(), 0xd8.toByte())
+        fun isoSegment(payload: ByteArray): ByteArray {
+            val name = "urn:iso:std:iso:ts:21496:-1\u0000".toByteArray(Charsets.US_ASCII)
+            return ByteArrayOutputStream().also { bytes ->
+                DataOutputStream(bytes).apply {
+                    writeShort(0xffe2)
+                    writeShort(2 + name.size + payload.size)
+                    write(name)
+                    write(payload)
+                }
+            }.toByteArray()
+        }
+        val fields = ByteArrayOutputStream()
+        DataOutputStream(fields).use { data ->
+            data.writeInt(0) // Version zero, minimum and writer
+            data.writeByte(if (metadata.isMultiChannel) 0xc0 else 0x40)
+            fun fraction(value: Float) {
+                val n = kotlin.math.round(value.toDouble() * 1_000_000)
+                require(n >= Int.MIN_VALUE && n <= Int.MAX_VALUE)
+                data.writeInt(n.toInt())
+                data.writeInt(1_000_000)
+            }
+            fraction(metadata.hdrCapacityMin)
+            fraction(metadata.hdrCapacityMax)
+            val channels = listOf(
+                listOf(metadata.gainMapMinR, metadata.gainMapMaxR, metadata.gammaR, metadata.offsetSdrR, metadata.offsetHdrR),
+                listOf(metadata.gainMapMinG, metadata.gainMapMaxG, metadata.gammaG, metadata.offsetSdrG, metadata.offsetHdrG),
+                listOf(metadata.gainMapMinB, metadata.gainMapMaxB, metadata.gammaB, metadata.offsetSdrB, metadata.offsetHdrB)
+            )
+            channels.take(if (metadata.isMultiChannel) 3 else 1).forEach { it.forEach(::fraction) }
+        }
+        val gainHeader = injectApp1XmpAfterSoi(soi, buildGainMapSecondaryXmp(metadata)) + isoSegment(fields.toByteArray())
+        val gainSize = Math.toIntExact(gain.length() - 2 + gainHeader.size)
+        require(gainSize in 4..MAX_GAIN_MAP_JPEG_BYTES)
+        var primaryHeader = injectApp1XmpAfterSoi(soi, buildPrimaryContainerXmp(gainSize))
+        if (icc != null) primaryHeader = IccProfileManager.embedIccInJpeg(primaryHeader, icc)
+        primaryHeader += isoSegment(ByteArray(4))
+        // Android may already have attached an ICC profile. Replace its chunks as one set.
+        val omitted = ArrayList<LongRange>()
+        if (icc != null) RandomAccessFile(primary, "r").use { raf ->
+            require(raf.readUnsignedShort() == 0xffd8)
+            while (true) {
+                val start = raf.filePointer
+                require(raf.readUnsignedByte() == 0xff)
+                var marker = raf.readUnsignedByte()
+                while (marker == 0xff) marker = raf.readUnsignedByte()
+                if (marker == 0xda || marker == 0xd9) break
+                val length = raf.readUnsignedShort()
+                val end = raf.filePointer + length - 2
+                require(length >= 2 && end <= raf.length())
+                if (marker == 0xe2 && length >= 16) {
+                    val tag = ByteArray(12)
+                    raf.readFully(tag)
+                    if (tag.contentEquals("ICC_PROFILE\u0000".toByteArray(Charsets.US_ASCII))) omitted += start until end
+                }
+                raf.seek(end)
+            }
+        }
+        val primaryTail = Math.toIntExact(primary.length() - 2 - omitted.sumOf { it.last - it.first + 1 })
+        primaryHeader = injectMpfSegment(primaryHeader, gainSize, primaryTail)
+        output.outputStream().buffered().use { out ->
+            val transfer = ByteArray(65536)
+            fun appendJpeg(file: File, header: ByteArray, skip: List<LongRange> = emptyList()) {
+                DataInputStream(file.inputStream().buffered()).use { input ->
+                    require(input.readUnsignedShort() == 0xffd8)
+                    out.write(header)
+                    var position = 2L
+                    fun copyTo(end: Long) {
+                        while (position < end) {
+                            checkCancellation()
+                            val count = minOf(transfer.size.toLong(), end - position).toInt()
+                            input.readFully(transfer, 0, count)
+                            out.write(transfer, 0, count)
+                            position += count
+                        }
+                    }
+                    for (range in skip) {
+                        copyTo(range.first)
+                        val count = Math.toIntExact(range.last - range.first + 1)
+                        require(input.skipBytes(count) == count)
+                        position += count
+                    }
+                    copyTo(file.length())
+                }
+            }
+            appendJpeg(primary, primaryHeader, omitted)
+            appendJpeg(gain, gainHeader)
+        }
+        RandomAccessFile(output, "r").use { raf ->
+            val split = primaryHeader.size.toLong() + primaryTail
+            require(raf.length() == split + gainSize)
+            raf.seek(split - 2)
+            require(raf.readInt() == 0xffd9ffd8.toInt())
+            raf.seek(raf.length() - 2)
+            require(raf.readUnsignedShort() == 0xffd9)
+        }
+    }
+
     private fun buildPrimaryContainerXmp(gainMapLengthBytes: Int): String = """
         <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="PH Studio 1.7 Ultra HDR">
          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -412,7 +520,7 @@ object UltraHdrCodec {
      * Injects a spec-compliant APP2 `MPF\0` (Multi-Picture Format) header into the primary JPEG
      * so Android 14+ / Ultra HDR decoders can seek directly to the secondary Gain Map JPEG.
      */
-    private fun injectMpfSegment(primaryJpeg: ByteArray, secondaryLength: Int): ByteArray {
+    private fun injectMpfSegment(primaryJpeg: ByteArray, secondaryLength: Int, tailBytes: Int = 0): ByteArray {
         // Insert right after APP0/APP1 segments
         var insertAt = 2
         var pos = 2
@@ -428,7 +536,7 @@ object UltraHdrCodec {
         // Fixed 92-byte MPF payload: "MPF\0" (4) + Big-Endian TIFF header (8) + IFD0 (2 + 3*12 + 4 = 42) + 2 MPEntries (32) = 86 bytes
         val mpfPayloadSize = 4 + 8 + 2 + 3 * 12 + 4 + 2 * 16 // 86 bytes
         val mpfSegmentTotalBytes = 2 + 2 + mpfPayloadSize    // 90 bytes
-        val finalPrimarySize = primaryJpeg.size + mpfSegmentTotalBytes
+        val finalPrimarySize = Math.addExact(primaryJpeg.size + mpfSegmentTotalBytes, tailBytes)
         // MPF secondary offset is relative to the MP Endian field (which starts at insertAt + 8)
         val mpEndianAbsoluteOffset = insertAt + 8
         val secondaryRelativeOffset = finalPrimarySize - mpEndianAbsoluteOffset
@@ -456,7 +564,7 @@ object UltraHdrCodec {
         mpf.putInt(0x00000000); mpf.putInt(secondaryLength); mpf.putInt(secondaryRelativeOffset); mpf.putShort(0); mpf.putShort(0)
 
         val segLen = 2 + mpfPayloadSize
-        val out = ByteArrayOutputStream(finalPrimarySize)
+        val out = ByteArrayOutputStream(primaryJpeg.size + mpfSegmentTotalBytes)
         out.write(primaryJpeg, 0, insertAt)
         out.write(0xFF); out.write(0xE2)
         out.write((segLen ushr 8) and 0xFF); out.write(segLen and 0xFF)

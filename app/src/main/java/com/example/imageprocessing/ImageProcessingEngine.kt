@@ -526,6 +526,19 @@ class ImageProcessingEngine(
      * using seamless halo-overlapped tiles, keeping 100% floating-point tonal fidelity from RAW
      * development through creative adjustments, LUTs, masks, effects, and detail into 16-bit export.
      */
+    internal fun processExportStripe(
+        source: com.example.raw.FloatRgbBuffer, settings: AdjustmentSettings,
+        imageHeight: Int, top: Int, checkCancellation: () -> Unit
+    ): com.example.raw.FloatRgbBuffer {
+        validateLensProfileStrict(settings)
+        if (!settings.restoration.isNeutral()) {
+            ImageRestorationEngine.validateRestorationAssetsStrict(settings.restoration, restorationAssetResolver)
+        }
+        if (!hasPixelPipelineWork(settings, null)) return source
+        return processFloatBufferTiled(source, settings, null, MaskOverlayMode.RED_TINT, true,
+            checkCancellation, null, source.width, imageHeight, top, singleRegion = true)
+    }
+
     private inline fun processFloatBufferTiled(
         source: com.example.raw.FloatRgbBuffer,
         settings: AdjustmentSettings,
@@ -533,21 +546,25 @@ class ImageProcessingEngine(
         overlayMode: MaskOverlayMode,
         strictRequireLut: Boolean,
         checkCancellation: () -> Unit,
-        noinline onProgress: ((Float) -> Unit)?
+        noinline onProgress: ((Float) -> Unit)?,
+        imageWidth: Int = source.width,
+        imageHeight: Int = source.height,
+        originY: Int = 0,
+        singleRegion: Boolean = false
     ): com.example.raw.FloatRgbBuffer {
         val fullW = source.width
         val fullH = source.height
         val dst = com.example.raw.FloatRgbBuffer.allocate(fullW, fullH)
 
         val totalPixels = fullW.toLong() * fullH.toLong()
-        val useTiling = totalPixels > tilePixelThreshold
+        val useTiling = !singleRegion && totalPixels > tilePixelThreshold
         val step = if (useTiling) tileSize.coerceAtLeast(64) else max(fullW, fullH)
         val halo = if (useTiling) {
             EffectsProcessor.computeRequiredHalo(
                 effects = settings.effects,
                 detail = settings.detail,
-                fullW = fullW,
-                fullH = fullH,
+                fullW = imageWidth,
+                fullH = imageHeight,
                 masks = settings.masks,
                 optical = settings.optical
             )
@@ -613,9 +630,9 @@ class ImageProcessingEngine(
                         tileW = extW,
                         tileH = extH,
                         originX = extX0,
-                        originY = extY0,
-                        fullW = fullW,
-                        fullH = fullH,
+                        originY = originY + extY0,
+                        fullW = imageWidth,
+                        fullH = imageHeight,
                         settings = settings.optical.vignette,
                         isAlreadyLinear = false
                     )
@@ -641,11 +658,11 @@ class ImageProcessingEngine(
                         gBuf = gBuf,
                         bBuf = bBuf,
                         tileLeft = extX0,
-                        tileTop = extY0,
+                        tileTop = originY + extY0,
                         tileW = extW,
                         tileH = extH,
-                        fullW = fullW,
-                        fullH = fullH,
+                        fullW = imageWidth,
+                        fullH = imageHeight,
                         operations = settings.restoration.activeCommittedOperations(),
                         resolver = restorationAssetResolver,
                         strict = strictRequireLut
@@ -686,9 +703,9 @@ class ImageProcessingEngine(
                         tileW = extW,
                         tileH = extH,
                         originX = extX0,
-                        originY = extY0,
-                        fullW = fullW,
-                        fullH = fullH,
+                        originY = originY + extY0,
+                        fullW = imageWidth,
+                        fullH = imageHeight,
                         masks = settings.masks,
                         overlayMaskId = overlayMaskId,
                         overlayMode = overlayMode,
@@ -705,9 +722,9 @@ class ImageProcessingEngine(
                         tileW = extW,
                         tileH = extH,
                         originX = extX0,
-                        originY = extY0,
-                        fullW = fullW,
-                        fullH = fullH,
+                        originY = originY + extY0,
+                        fullW = imageWidth,
+                        fullH = imageHeight,
                         effects = settings.effects,
                         scratchTmp = scratchTmp
                     )
@@ -720,8 +737,8 @@ class ImageProcessingEngine(
                         bBuf = bBuf,
                         tileW = extW,
                         tileH = extH,
-                        fullW = fullW,
-                        fullH = fullH,
+                        fullW = imageWidth,
+                        fullH = imageHeight,
                         detail = settings.detail,
                         scratchTmp = scratchTmp
                     )

@@ -99,7 +99,41 @@ object DngBinaryDecoderBackend {
         val tags: Map<Int, TiffTag>
     )
 
-    private class TiffReader(private val bytes: ByteArray, val littleEndian: Boolean) {
+    private interface TiffBytes {
+        val size: Int
+        operator fun get(offset: Int): Byte
+        fun copyOfRange(start: Int, end: Int): ByteArray
+    }
+
+    private class ArrayBytes(val data: ByteArray) : TiffBytes {
+        override val size get() = data.size
+        override fun get(offset: Int) = data[offset]
+        override fun copyOfRange(start: Int, end: Int) = data.copyOfRange(start, end)
+    }
+
+    private class ChannelBytes(val channel: java.nio.channels.FileChannel) : TiffBytes {
+        override val size = Math.toIntExact(channel.size())
+        private var base = -1
+        private var page = ByteArray(0)
+        override fun get(offset: Int): Byte {
+            require(offset in 0 until size)
+            if (offset < base || offset - base >= page.size) {
+                base = offset / 8192 * 8192
+                page = copyOfRange(base, base + min(8192, size - base))
+            }
+            return page[offset - base]
+        }
+        override fun copyOfRange(start: Int, end: Int): ByteArray {
+            require(start >= 0 && end in start..size)
+            val buf = java.nio.ByteBuffer.allocate(end - start)
+            while (buf.hasRemaining()) {
+                if (channel.read(buf, start.toLong() + buf.position()) <= 0) throw java.io.EOFException()
+            }
+            return buf.array()
+        }
+    }
+
+    private class TiffReader(private val bytes: TiffBytes, val littleEndian: Boolean) {
         val size: Int get() = bytes.size
 
         fun u8(off: Int): Int {
@@ -283,7 +317,7 @@ object DngBinaryDecoderBackend {
      */
     fun inspect(bytes: ByteArray): RawCompatibilityReport {
         return try {
-            val parsed = parseStructure(bytes)
+            val parsed = parseStructure(ArrayBytes(bytes))
             val comp = parsed.metadata.compression
             val decodable = comp.isSupported &&
                 parsed.metadata.bitDepth in 8..16 &&
@@ -332,7 +366,7 @@ object DngBinaryDecoderBackend {
      */
     fun extractEmbeddedPreviewOnly(bytes: ByteArray): ByteArray? {
         return runCatching {
-            val parsed = parseStructure(bytes)
+            val parsed = parseStructure(ArrayBytes(bytes))
             extractEmbeddedJpegFromIfd(bytes, parsed.reader, parsed.previewIfd)
         }.getOrNull()
     }
@@ -351,7 +385,7 @@ object DngBinaryDecoderBackend {
             throw RawDecodeException("Arquivo RAW excede o limite máximo de segurança.")
         }
 
-        val parsed = parseStructure(bytes)
+        val parsed = parseStructure(ArrayBytes(bytes))
         val meta = parsed.metadata
         val comp = meta.compression
         if (!comp.isSupported) {
@@ -413,7 +447,53 @@ object DngBinaryDecoderBackend {
         )
     }
 
-    private fun parseStructure(bytes: ByteArray): ParsedDngStructure {
+    /** A seekable uncompressed strip layout. Sensor rows are decoded on demand. */
+    internal class StripSource(val width: Int, val height: Int, val read: (Int, Int) -> RawDecodedFrame)
+
+    internal fun openStrips(channel: java.nio.channels.FileChannel): StripSource? {
+        if (channel.size() !in 16L..Int.MAX_VALUE.toLong()) return null
+        val bytes = ChannelBytes(channel)
+        val p = parseStructure(bytes)
+        val meta = p.metadata
+        val w = meta.rawWidth
+        val h = meta.rawHeight
+        val spp = p.samplesPerPixel
+        val tags = p.rawIfd.tags
+        fun ints(id: Int) = p.reader.readInts(tags[id])
+        if (p.compressionCode != 1 || meta.orientation != 1 || meta.bitDepth !in setOf(8, 16) ||
+            meta.opticalOpcodeIds.isNotEmpty() || (meta.isLinearDng && spp != 3) ||
+            (!meta.isLinearDng && spp != 1) || TAG_TILE_OFFSETS in tags ||
+            (ints(0x011c).firstOrNull() ?: 1) != 1 || (ints(0x010a).firstOrNull() ?: 1) != 1 ||
+            (ints(TAG_PREDICTOR).firstOrNull() ?: 1) != 1 || ints(TAG_BITS_PER_SAMPLE).any { it != meta.bitDepth } ||
+            (meta.activeArea.isNotEmpty() && meta.activeArea != listOf(0, 0, h, w)) ||
+            meta.defaultCropOrigin.any { it != 0f } ||
+            (meta.defaultCropSize.isNotEmpty() && meta.defaultCropSize != listOf(w.toFloat(), h.toFloat()))) return null
+        val offsets = ints(TAG_STRIP_OFFSETS)
+        val counts = ints(TAG_STRIP_BYTE_COUNTS)
+        val rowsPerStrip = ints(TAG_ROWS_PER_STRIP).firstOrNull() ?: h
+        if (rowsPerStrip <= 0 || offsets.size != (h - 1) / rowsPerStrip + 1 || counts.size != offsets.size) return null
+        val pitch = w * spp * (meta.bitDepth / 8)
+        for (i in offsets.indices) {
+            val n = min(rowsPerStrip, h - i * rowsPerStrip).toLong() * pitch
+            if (offsets[i] < 0 || counts[i] < n || offsets[i].toLong() + counts[i] > bytes.size) return null
+        }
+        val linearization = ints(TAG_LINEARIZATION_TABLE).takeIf { it.isNotEmpty() }
+        val stripMeta = meta.copy(activeArea = emptyList(), defaultCropSize = emptyList(), defaultCropOrigin = emptyList())
+        return StripSource(w, h) { top, rows ->
+            require(top >= 0 && top % 2 == 0 && rows > 0 && top <= h - rows && w.toLong() * rows <= 1_048_576)
+            val samples = IntArray(w * rows * spp)
+            for (i in 0 until rows) {
+                val y = top + i
+                val start = offsets[y / rowsPerStrip] + (y % rowsPerStrip) * pitch
+                val packed = bytes.copyOfRange(start, start + pitch)
+                val row = unpackBits(packed, 0, pitch, w * spp, meta.bitDepth, p.reader.littleEndian)
+                row.copyInto(samples, i * w * spp)
+            }
+            RawDecodedFrame(w, rows, spp, meta.bitDepth, meta.bayerPattern, samples, linearization, stripMeta)
+        }
+    }
+
+    private fun parseStructure(bytes: TiffBytes): ParsedDngStructure {
         if (bytes.size < 16) {
             throw RawDecodeException("Arquivo muito pequeno para ser um TIFF/DNG válido.")
         }
@@ -642,7 +722,7 @@ object DngBinaryDecoderBackend {
      * (e.g., 1=WarpRectilinear, 2=WarpFisheye, 3=FixVignetteRadial, 9=GainMap) without crashing on
      * truncated or malformed streams.
      */
-    private fun parseDngOpcodeIds(bytes: ByteArray, tag: TiffTag): List<Int> {
+    private fun parseDngOpcodeIds(bytes: TiffBytes, tag: TiffTag): List<Int> {
         val start = tag.valueOffset
         val length = tag.count
         if (start < 0 || length < 4 || start.toLong() + length.toLong() > bytes.size.toLong()) {
