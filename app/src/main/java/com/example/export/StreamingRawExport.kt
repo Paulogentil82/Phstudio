@@ -25,8 +25,7 @@ internal object StreamingRawExport {
             settings.resolutionPreset != ResolutionPreset.ORIGINAL || settings.watermarkText.isNotBlank() ||
             settings.outputColorSpace != HdrColorSpace.SRGB ||
             settings.format !in setOf(ExportFormat.PNG, ExportFormat.PNG_16BIT, ExportFormat.TIFF_16BIT, ExportFormat.JPEG) ||
-            raw.whiteBalanceMode == RawWhiteBalanceMode.AUTO || raw.rawColorNoiseReduction > 1f ||
-            raw.rawLuminanceNoiseReduction > 1f || !edits.geometry.isNeutral() || !edits.crop.isNeutral() ||
+            raw.whiteBalanceMode == RawWhiteBalanceMode.AUTO || !edits.geometry.isNeutral() || !edits.crop.isNeutral() ||
             !edits.optical.isNeutral() || !edits.detail.isNeutral() || !edits.effects.isNeutral() ||
             !edits.hdr.isNeutral() || !edits.masks.isNeutral() || !edits.restoration.isNeutral()) return null
         val uri = Uri.parse(project.original.uriString)
@@ -50,7 +49,10 @@ internal object StreamingRawExport {
         val rt = Runtime.getRuntime()
         val free = rt.maxMemory() - rt.totalMemory() + rt.freeMemory()
         val budget = minOf(32L shl 20, (free - (24L shl 20)) / 2)
-        val rows = minOf(64, ((budget / (96L * plan.width)).toInt() - 16) / 2 * 2)
+        val raw = plan.edits.rawDevelopment
+        val noiseReduction = raw.rawColorNoiseReduction > 1f || raw.rawLuminanceNoiseReduction > 1f
+        val bytesPerPixel = if (noiseReduction) 128L else 96L
+        val rows = minOf(64, ((budget / (bytesPerPixel * plan.width)).toInt() - 16) / 2 * 2)
         require(rows >= 2) { "Memória insuficiente para desenvolver as faixas RAW." }
         withChannel(context, plan.uri) { channel ->
             val source = requireNotNull(DngBinaryDecoderBackend.openStrips(channel))

@@ -40,3 +40,7 @@ A exportacao por faixas usa as mascaras de IA salvas no projeto. O halo inclui o
 A exportacao RAW em fluxo reconhece DNG Compression=7 (JPEG lossless SOF3) em tiras independentes, com 8 a 16 bits, orientacao normal, sem recorte do sensor ou opcodes. Cada tira tem limite de 1.048.576 amostras e 3 MiB comprimidos, alem do limite de tamanho descompactado. O cabeçalho JPEG e validado antes de alocar amostras acima do limite. DNG com JPEG sem perdas em mosaicos TIFF ou tiras maiores segue na rota anterior.
 
 No Galaxy S25 Ultra, o teste gerou um Bayer de 14 bits com 125 tiras de JPEG sem perdas. Comparou amostras cruas ao cruzar duas tiras, confirmou a selecao da rota em fluxo pelo exportador e validou a saida PNG de 4000 x 3000 pixels. A imagem de teste e sintetica.
+
+### Reducao de ruido RAW
+
+A rota por faixas aceita a reducao de ruido de luminancia e cor, inclusive o ajuste padrao. O filtro preserva a linha original de sobreposicao antes de atualizar a faixa, para que o resultado na emenda nao dependa da ordem de processamento. A regressao JVM compara amostras em ambos os lados da linha 128. O Galaxy S25 Ultra exportou o DNG de 12 MP com a configuracao RAW padrao.

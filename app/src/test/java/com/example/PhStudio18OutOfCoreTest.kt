@@ -18,21 +18,21 @@ class PhStudio18OutOfCoreTest {
 
     @Test fun seekableDngRowsMatchDecoderAndDevelopedInterior() {
         for (linear in listOf(false, true)) for (order in listOf(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN)) for (compression in listOf(1, 7, 8)) {
-            val bytes = DngTestFixtureBuilder.buildDngBytes(width = 41, height = 74, bitDepth = 16,
+            val bytes = DngTestFixtureBuilder.buildDngBytes(width = 41, height = 274, bitDepth = 16,
                 isLinearDng = linear, order = order, compression = compression)
             val file = files.newFile().apply { writeBytes(bytes) }
             val full = DngBinaryDecoderBackend.decode(bytes, availableHeapOverride = 1L shl 30)
-            val settings = RawDevelopmentSettings(rawColorNoiseReduction = 0f)
+            val settings = RawDevelopmentSettings(rawLuminanceNoiseReduction = 45f, rawColorNoiseReduction = 30f)
             val reference = RawProcessingEngine.developSync(full, settings)
             file.inputStream().use {
                 val stripes = requireNotNull(DngBinaryDecoderBackend.openStrips(it.channel))
-                val band = stripes.read(12, 32)
+                val band = stripes.read(112, 32)
                 val n = full.width * full.samplesPerPixel
-                assertArrayEquals(full.samples.copyOfRange(12*n, 44*n), band.samples)
+                assertArrayEquals(full.samples.copyOfRange(112*n, 144*n), band.samples)
                 val developed = RawProcessingEngine.developSync(band, settings)
                 for (y in 8 until 24) for (x in 0 until full.width) {
                     val i = y * full.width + x
-                    val j = i + 12 * full.width
+                    val j = i + 112 * full.width
                     assertEquals(reference.r[j], developed.r[i], 0.00001f)
                     assertEquals(reference.g[j], developed.g[i], 0.00001f)
                     assertEquals(reference.b[j], developed.b[i], 0.00001f)

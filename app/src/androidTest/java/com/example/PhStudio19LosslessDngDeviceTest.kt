@@ -38,7 +38,7 @@ class PhStudio19LosslessDngDeviceTest {
                     assertEquals(sensorSample(x, 22 + y, 24), band.samples[y * width + x])
                 }
             }
-            val edits = AdjustmentSettings(rawDevelopment = RawDevelopmentSettings(rawColorNoiseReduction = 0f))
+            val edits = AdjustmentSettings(rawDevelopment = RawDevelopmentSettings())
             val settings = ExportSettings(format = ExportFormat.PNG)
             val project = PhotoProject(id = "lossless-dng-test", original = OriginalImageReference(
                 uriString = Uri.fromFile(source).toString(), displayName = "lossless.dng",

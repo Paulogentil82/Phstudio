@@ -423,7 +423,7 @@ object RawProcessingEngine {
         val h = buf.height
         if (w < 3 || h < 3) return
 
-        val stripRows = 128
+        val stripRows = min(h, 128)
         val maxBandH = min(h, stripRows + 2)
         val bandY = FloatArray(maxBandH * w)
         val bandCb = FloatArray(maxBandH * w)
@@ -431,6 +431,10 @@ object RawProcessingEngine {
         val outY = FloatArray(stripRows * w)
         val outCb = FloatArray(stripRows * w)
         val outCr = FloatArray(stripRows * w)
+
+        val previousY = FloatArray(w)
+        val previousCb = FloatArray(w)
+        val previousCr = FloatArray(w)
 
         val lumaSigma = 0.015f + lumaStrength * 0.08f
         val chromaSigma = 0.04f + chromaStrength * 0.22f
@@ -444,7 +448,12 @@ object RawProcessingEngine {
             val bandH = srcBottom - srcTop
 
             // Populate Y/Cb/Cr for this bounded strip + 1-row halo
-            for (by in 0 until bandH) {
+            if (yStart > 0) {
+                previousY.copyInto(bandY)
+                previousCb.copyInto(bandCb)
+                previousCr.copyInto(bandCr)
+            }
+            for (by in (if (yStart == 0) 0 else 1) until bandH) {
                 val srcRow = (srcTop + by) * w
                 val dstRow = by * w
                 for (px in 0 until w) {
@@ -529,6 +538,14 @@ object RawProcessingEngine {
                         outCr[oIdx] = crc
                     }
                 }
+            }
+
+            // The next strip needs the original upper halo before the filtered row replaces it.
+            if (yEnd < h) {
+                val lastSourceRow = (yEnd - 1 - srcTop) * w
+                bandY.copyInto(previousY, 0, lastSourceRow, lastSourceRow + w)
+                bandCb.copyInto(previousCb, 0, lastSourceRow, lastSourceRow + w)
+                bandCr.copyInto(previousCr, 0, lastSourceRow, lastSourceRow + w)
             }
 
             // Write filtered strip back to buffer in-place
