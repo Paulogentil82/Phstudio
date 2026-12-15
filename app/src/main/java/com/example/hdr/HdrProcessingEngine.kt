@@ -193,6 +193,95 @@ object HdrProcessingEngine {
         checkCancellation: () -> Unit,
         onProgress: ((Float) -> Unit)? = null
     ): LinearRender {
+        val working = prepareLinear(sourceLinear, settings, creativeEngine, activeLut,
+            applyCropAndGeometry, overlayMaskId, overlayMode, resamplingQuality, checkCancellation, onProgress)
+        val hdrSettings = settings.hdr
+        val sdrWhite = hdrSettings.sdrWhitePoint.coerceIn(0.6f, 1.4f)
+        val maxLinearCeiling = 2.0.pow(hdrSettings.maxLuminanceStops.coerceIn(0.5f, 4.0f).toDouble()).toFloat() * sdrWhite
+        // 6. Tone-map working HDR linear -> paired HDR output buffer AND SDR compatibility buffer
+        val hdrOutputLinear: HdrImageBuffer = if (hdrSettings.mode == HdrProcessingMode.HDR_TO_SDR) {
+            toneMapToSdr(working, hdrSettings, checkCancellation)
+        } else {
+            // Preserve genuine HDR peak up to maxLinearCeiling while applying optional local contrast & soft ceiling
+            HdrToneMappingEngine.mapInBands(
+                source = working,
+                reuseInput = true,
+                params = HdrToneMappingParams(
+                    algorithm = hdrSettings.toneMappingAlgorithm,
+                    highlightCompression = (hdrSettings.toneCompression / 100f * 0.45f).coerceIn(0f, 1f),
+                    localContrast = (hdrSettings.localContrast / 100f).coerceIn(-0.5f, 1f),
+                    colorPreservation = (hdrSettings.colorPreservation / 100f).coerceIn(0f, 1f),
+                    sdrWhitePoint = sdrWhite,
+                    targetPeakLinear = maxLinearCeiling,
+                    intensity = if (abs(hdrSettings.localContrast) > 1f || working.maxChannelValue() > maxLinearCeiling) {
+                        (hdrSettings.toneMappingIntensity / 100f).coerceIn(0f, 1f)
+                    } else 0f,
+                    clipProtection = hdrSettings.clipProtection
+                ),
+                checkCancellation = checkCancellation
+            )
+        }
+
+        val sdrOutputLinear: HdrImageBuffer = if (hdrSettings.mode == HdrProcessingMode.HDR_TO_SDR) {
+            hdrOutputLinear
+        } else {
+            HdrToneMappingEngine.applyToneMapping(
+                source = hdrOutputLinear,
+                params = HdrToneMappingParams(
+                    algorithm = hdrSettings.toneMappingAlgorithm,
+                    highlightCompression = (hdrSettings.toneCompression / 100f).coerceIn(0f, 1f),
+                    localContrast = 0f, // Already applied once in hdrOutputLinear
+                    colorPreservation = (hdrSettings.colorPreservation / 100f).coerceIn(0f, 1f),
+                    sdrWhitePoint = sdrWhite,
+                    targetPeakLinear = 1.0f,
+                    intensity = (hdrSettings.toneMappingIntensity / 100f).coerceIn(0f, 1f),
+                    clipProtection = true
+                ),
+                checkCancellation = checkCancellation
+            )
+        }
+        onProgress?.invoke(0.82f)
+
+        return LinearRender(hdrOutputLinear, sdrOutputLinear)
+    }
+
+    internal fun toneMapToSdr(
+        working: HdrImageBuffer,
+        hdrSettings: com.example.domain.model.HdrDevelopmentSettings,
+        checkCancellation: () -> Unit,
+        globalMaxLuminance: Float? = null
+    ): HdrImageBuffer {
+        val sdrWhite = hdrSettings.sdrWhitePoint.coerceIn(0.6f, 1.4f)
+        return HdrToneMappingEngine.mapInBands(
+                source = working,
+                reuseInput = true,
+                params = HdrToneMappingParams(
+                    algorithm = hdrSettings.toneMappingAlgorithm,
+                    highlightCompression = (hdrSettings.toneCompression / 100f).coerceIn(0f, 1f),
+                    localContrast = (hdrSettings.localContrast / 100f).coerceIn(-0.5f, 1f),
+                    colorPreservation = (hdrSettings.colorPreservation / 100f).coerceIn(0f, 1f),
+                    sdrWhitePoint = sdrWhite,
+                    targetPeakLinear = 1.0f,
+                    intensity = (hdrSettings.toneMappingIntensity / 100f).coerceIn(0f, 1f),
+                    clipProtection = hdrSettings.clipProtection
+                ),
+                checkCancellation = checkCancellation,
+                globalMaxLuminance = globalMaxLuminance
+            )
+    }
+
+    internal fun prepareLinear(
+        sourceLinear: HdrImageBuffer,
+        settings: AdjustmentSettings,
+        creativeEngine: ImageProcessingEngine?,
+        activeLut: ParsedCubeLut?,
+        applyCropAndGeometry: Boolean,
+        overlayMaskId: String? = null,
+        overlayMode: MaskOverlayMode = MaskOverlayMode.RED_TINT,
+        resamplingQuality: OpticalResamplingQuality,
+        checkCancellation: () -> Unit,
+        onProgress: ((Float) -> Unit)? = null
+    ): HdrImageBuffer {
         checkCancellation()
         onProgress?.invoke(0.05f)
 
@@ -434,65 +523,7 @@ object HdrProcessingEngine {
         }
         onProgress?.invoke(0.68f)
 
-        // 6. Tone-map working HDR linear -> paired HDR output buffer AND SDR compatibility buffer
-        val hdrOutputLinear: HdrImageBuffer = if (hdrSettings.mode == HdrProcessingMode.HDR_TO_SDR) {
-            HdrToneMappingEngine.mapInBands(
-                source = working,
-                reuseInput = true,
-                params = HdrToneMappingParams(
-                    algorithm = hdrSettings.toneMappingAlgorithm,
-                    highlightCompression = (hdrSettings.toneCompression / 100f).coerceIn(0f, 1f),
-                    localContrast = (hdrSettings.localContrast / 100f).coerceIn(-0.5f, 1f),
-                    colorPreservation = (hdrSettings.colorPreservation / 100f).coerceIn(0f, 1f),
-                    sdrWhitePoint = sdrWhite,
-                    targetPeakLinear = 1.0f,
-                    intensity = (hdrSettings.toneMappingIntensity / 100f).coerceIn(0f, 1f),
-                    clipProtection = hdrSettings.clipProtection
-                ),
-                checkCancellation = checkCancellation
-            )
-        } else {
-            // Preserve genuine HDR peak up to maxLinearCeiling while applying optional local contrast & soft ceiling
-            HdrToneMappingEngine.mapInBands(
-                source = working,
-                reuseInput = true,
-                params = HdrToneMappingParams(
-                    algorithm = hdrSettings.toneMappingAlgorithm,
-                    highlightCompression = (hdrSettings.toneCompression / 100f * 0.45f).coerceIn(0f, 1f),
-                    localContrast = (hdrSettings.localContrast / 100f).coerceIn(-0.5f, 1f),
-                    colorPreservation = (hdrSettings.colorPreservation / 100f).coerceIn(0f, 1f),
-                    sdrWhitePoint = sdrWhite,
-                    targetPeakLinear = maxLinearCeiling,
-                    intensity = if (abs(hdrSettings.localContrast) > 1f || working.maxChannelValue() > maxLinearCeiling) {
-                        (hdrSettings.toneMappingIntensity / 100f).coerceIn(0f, 1f)
-                    } else 0f,
-                    clipProtection = hdrSettings.clipProtection
-                ),
-                checkCancellation = checkCancellation
-            )
-        }
-
-        val sdrOutputLinear: HdrImageBuffer = if (hdrSettings.mode == HdrProcessingMode.HDR_TO_SDR) {
-            hdrOutputLinear
-        } else {
-            HdrToneMappingEngine.applyToneMapping(
-                source = hdrOutputLinear,
-                params = HdrToneMappingParams(
-                    algorithm = hdrSettings.toneMappingAlgorithm,
-                    highlightCompression = (hdrSettings.toneCompression / 100f).coerceIn(0f, 1f),
-                    localContrast = 0f, // Already applied once in hdrOutputLinear
-                    colorPreservation = (hdrSettings.colorPreservation / 100f).coerceIn(0f, 1f),
-                    sdrWhitePoint = sdrWhite,
-                    targetPeakLinear = 1.0f,
-                    intensity = (hdrSettings.toneMappingIntensity / 100f).coerceIn(0f, 1f),
-                    clipProtection = true
-                ),
-                checkCancellation = checkCancellation
-            )
-        }
-        onProgress?.invoke(0.82f)
-
-        return LinearRender(hdrOutputLinear, sdrOutputLinear)
+        return working
     }
 
     private fun applyExtendedRangeLut(

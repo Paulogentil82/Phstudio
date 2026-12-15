@@ -51,7 +51,7 @@ class PhStudio18OutOfCoreTest {
         source.r[source.pixelCount - 1] = 10f
         val params = com.example.hdr.HdrToneMappingParams()
         val reference = com.example.hdr.HdrToneMappingEngine.applyToneMapping(source, params)
-        val reused = com.example.hdr.HdrToneMappingEngine.mapInBands(source, params, reuseInput = true) {}
+        val reused = com.example.hdr.HdrToneMappingEngine.mapInBands(source, params, reuseInput = true, checkCancellation = {})
         assertSame(source.r, reused.r)
         assertArrayEquals(reference.r, reused.r, 0f)
         assertArrayEquals(reference.g, reused.g, 0f)

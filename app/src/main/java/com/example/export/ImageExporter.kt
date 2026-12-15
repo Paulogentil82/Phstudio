@@ -65,6 +65,7 @@ class ImageExporter(
         val regeneratedGainMap: com.example.hdr.DecodedGainMap? = null,
         val outputColorSpace: com.example.domain.model.HdrColorSpace = com.example.domain.model.HdrColorSpace.SRGB,
         val iccProfileBytes: ByteArray? = null,
+        val hdrStripPlan: StreamingHdrExport.Plan? = null,
         val rawStripPlan: StreamingRawExport.Plan? = null,
         val streamingPngPlan: StreamingPngExport.Plan? = null,
         val streamingProgress: ((Float) -> Unit)? = null
@@ -353,6 +354,11 @@ class ImageExporter(
                 streamingPngPlan = plan, iccProfileBytes = plan.icc,
                 streamingProgress = { fraction -> onProgress(0.85f + fraction * 0.06f) }
             )
+        }
+
+        StreamingHdrExport.plan(project, adjustments, settings, hdrAssetStore)?.let { plan ->
+            return RenderedExportPayload(null, null, plan.width, plan.height, hdrStripPlan = plan,
+                streamingProgress = { fraction -> onProgress(0.2f + 0.71f * fraction) })
         }
 
         val effectiveColorSpace = resolveEffectiveOutputColorSpace(settings)
@@ -880,6 +886,11 @@ class ImageExporter(
         sourceUriForExif: Uri? = null,
         stripGps: Boolean = true
     ): Boolean {
+        payload.hdrStripPlan?.let { plan ->
+            val ctx = coroutineContext
+            StreamingHdrExport.encode(context.cacheDir, plan, file, { ctx.ensureActive() }, payload.streamingProgress ?: {})
+            return false
+        }
         payload.rawStripPlan?.let { plan ->
             val ctx = coroutineContext
             StreamingRawExport.encode(context, engine, plan, file, { ctx.ensureActive() }, payload.streamingProgress ?: {})

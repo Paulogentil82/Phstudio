@@ -128,7 +128,8 @@ object HdrToneMappingEngine {
         source: HdrImageBuffer,
         params: HdrToneMappingParams,
         reuseInput: Boolean,
-        checkCancellation: () -> Unit
+        checkCancellation: () -> Unit,
+        globalMaxLuminance: Float? = null
     ): HdrImageBuffer {
         val w = source.width
         val h = source.height
@@ -151,7 +152,7 @@ object HdrToneMappingEngine {
         val whiteAnchor = 1.0 / params.sdrWhitePoint.coerceIn(0.5f, 2.0f).toDouble()
         val combinedGain = expGain * whiteAnchor
         val lumW = ColorManagementEngine.luminanceWeights(source.colorSpace)
-        val peakObserved = max(source.maxLuminance(checkCancellation).toDouble() * combinedGain, params.targetPeakLinear * 1.5)
+        val peakObserved = max((globalMaxLuminance ?: source.maxLuminance(checkCancellation)).toDouble() * combinedGain, params.targetPeakLinear * 1.5)
 
         // Optional edge-preserving local log-luminance detail layer for LOCAL_ADAPTIVE or localContrast != 0
         val useLocalContrast = abs(params.localContrast) > 0.01f || params.algorithm == ToneMappingAlgorithm.LOCAL_ADAPTIVE

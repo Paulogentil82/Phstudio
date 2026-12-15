@@ -83,6 +83,18 @@ class HdrAssetStore(context: Context, private val moshi: Moshi) {
         }.getOrNull()
     }
 
+    internal fun matchesFloatHdrDimensions(assetId: String, width: Int, height: Int): Boolean {
+        if (assetId.isBlank() || File(assetId).name != assetId) return false
+        return try {
+            DataInputStream(BufferedInputStream(GZIPInputStream(FileInputStream(File(dir, "$assetId.phhdr"))))).use {
+                it.readInt() == MAGIC_PHHDR && it.readInt() == VERSION_1 &&
+                    it.readInt() == width && it.readInt() == height
+            }
+        } catch (_: java.io.IOException) {
+            false
+        }
+    }
+
     internal fun openFloatHdrRaster(assetId: String, scratchDirectory: File, checkCancellation: () -> Unit = {}): HdrDiskRaster {
         require(File(assetId).name == assetId && assetId.isNotBlank())
         val file = File(dir, "$assetId.phhdr")

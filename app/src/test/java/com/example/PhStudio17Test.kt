@@ -691,6 +691,28 @@ class PhStudio17Test {
             adjustments = adjustments
         )
 
+        val sdrEdits = adjustments.copy(hdr = adjustments.hdr.copy(
+            mode = HdrProcessingMode.HDR_TO_SDR, toneMappingAlgorithm = ToneMappingAlgorithm.BT2390_EETF,
+            hdrExposureEv = 0.65f))
+        val sdrOptions = ExportSettings(format = ExportFormat.PNG)
+        val bandFile = File.createTempFile("ph-hdr-bands-", ".png", ctx.cacheDir)
+        val fullFile = File.createTempFile("ph-hdr-reference-", ".png", ctx.cacheDir)
+        try {
+            com.example.export.StreamingHdrExport.encode(ctx.cacheDir,
+                com.example.export.StreamingHdrExport.Plan(80, 60, assetId, hdrStore, sdrEdits, sdrOptions),
+                bandFile, {}, {})
+            exporter.exportToFile(project, sdrEdits, sdrOptions, fullFile).getOrThrow()
+            val fullImage = javax.imageio.ImageIO.read(fullFile)
+            val bandImage = javax.imageio.ImageIO.read(bandFile)
+            assertArrayEquals(
+                fullImage.getRGB(0, 0, 80, 60, null, 0, 80),
+                bandImage.getRGB(0, 0, 80, 60, null, 0, 80)
+            )
+        } finally {
+            bandFile.delete()
+            fullFile.delete()
+        }
+
         // 1. Export Ultra HDR JPEG with Display P3 ICC
         val ultraOutFile = File(ctx.cacheDir, "ph17_export_ultrahdr.jpg")
         val ultraResult = exporter.exportToFile(
