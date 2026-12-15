@@ -115,9 +115,9 @@ class PhStudio17Test {
     // 1. Version 1.7 Metadata, Identity Preservation & v1.6 Lens Provenance Audit
     // -------------------------------------------------------------------------
     @Test
-    fun appVersion_is1_7_withVersionCode8_andHonestLensProvenance() {
-        assertEquals("1.7", BuildConfig.VERSION_NAME)
-        assertEquals(8, BuildConfig.VERSION_CODE)
+    fun appVersion_is1_9_withVersionCode10_andHonestLensProvenance() {
+        assertEquals("1.9", BuildConfig.VERSION_NAME)
+        assertEquals(10, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.phstudio.kxrvmq", BuildConfig.APPLICATION_ID)
 
         val lensRepo = LensProfileRepository(appContext())

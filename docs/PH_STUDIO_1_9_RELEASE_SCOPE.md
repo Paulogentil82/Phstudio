@@ -18,5 +18,5 @@ JPEG progressivo e entradas com metadados que excluem a decodificação regional
 - No Galaxy S25 Ultra, o teste do exportador confirmou que JPEG e Ultra HDR aparecem no MediaStore, saem do estado pendente e podem ser decodificados com as dimensões esperadas. O Android reconheceu o mapa de ganho do Ultra HDR.
 - No Galaxy desbloqueado, o teste da tela de exportação confirmou o botão Fechar e acionou Salvar na Galeria para JPEG e Ultra HDR. Na Biblioteca, PH e STUDIO aparecem na mesma linha.
 - Os benchmarks completos com fotografias de 12, 50, 108 e 200 MP e a validação com DNGs de câmeras reais seguem pendentes.
-- A numeração permanece em 1.7 (8) até a decisão de lançamento. Se a distribuição reservar o código 9 para a 1.8, o código 10 é a proposta para 1.9, sujeito ao histórico de códigos publicados.
+- A publicação seguirá direto para a versão 1.9 (código 10). O código 9 fica reservado para identificar a candidata 1.8.
 - Os pacotes release dependem da chave de upload já configurada no projeto. Configure KEYSTORE_PATH, STORE_PASSWORD e KEY_PASSWORD no ambiente de build e execute assembleRelease e bundleRelease após a aprovação da versão.
