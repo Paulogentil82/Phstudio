@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -235,17 +236,22 @@ fun LibraryScreen(
                 )
             )
         } else {
+            var showMoreActions by remember { mutableStateOf(false) }
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "PH",
+                            maxLines = 1,
+                            softWrap = false,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = "STUDIO",
+                            maxLines = 1,
+                            softWrap = false,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
@@ -290,35 +296,6 @@ fun LibraryScreen(
                         }
                     }
                     IconButton(
-                        onClick = { launchCamera() },
-                        modifier = Modifier.testTag("library_camera_button")
-                    ) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = stringResource(R.string.library_capture_photo))
-                    }
-                    IconButton(
-                        onClick = {
-                            viewModel.resetHdrMerge()
-                            showHdrMergeDialog = true
-                        },
-                        modifier = Modifier.testTag("library_hdr_merge_button")
-                    ) {
-                        Icon(
-                            Icons.Default.HdrOn,
-                            contentDescription = stringResource(R.string.hdr_merge_title),
-                            tint = Color(0xFF38BDF8)
-                        )
-                    }
-                    IconButton(
-                        onClick = { rawDocumentPicker.launch(arrayOf("*/*")) },
-                        modifier = Modifier.testTag("library_import_raw_button")
-                    ) {
-                        Icon(
-                            Icons.Default.FileOpen,
-                            contentDescription = stringResource(R.string.library_import_raw),
-                            tint = Color(0xFFF59E0B)
-                        )
-                    }
-                    IconButton(
                         onClick = {
                             multiPhotoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -331,6 +308,35 @@ fun LibraryScreen(
                             contentDescription = stringResource(R.string.library_import_photo),
                             tint = MaterialTheme.colorScheme.primary
                         )
+                    }
+                    Box {
+                        IconButton(onClick = { showMoreActions = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.library_more_actions))
+                        }
+                        DropdownMenu(expanded = showMoreActions, onDismissRequest = { showMoreActions = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_capture_photo)) },
+                                leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null) },
+                                modifier = Modifier.testTag("library_camera_button"),
+                                onClick = { showMoreActions = false; launchCamera() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.hdr_merge_title)) },
+                                leadingIcon = { Icon(Icons.Default.HdrOn, contentDescription = null, tint = Color(0xFF38BDF8)) },
+                                modifier = Modifier.testTag("library_hdr_merge_button"),
+                                onClick = {
+                                    showMoreActions = false
+                                    viewModel.resetHdrMerge()
+                                    showHdrMergeDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_import_raw)) },
+                                leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null, tint = Color(0xFFF59E0B)) },
+                                modifier = Modifier.testTag("library_import_raw_button"),
+                                onClick = { showMoreActions = false; rawDocumentPicker.launch(arrayOf("*/*")) }
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

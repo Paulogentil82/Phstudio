@@ -13,6 +13,7 @@
     <string name="library_title">Biblioteca</string>
     <string name="library_import_photo">Importar fotos</string>
     <string name="library_capture_photo">Câmera</string>
+    <string name="library_more_actions">Mais ações da biblioteca</string>
     <string name="library_search_hint">Buscar por nome do arquivo…</string>
     <string name="library_empty_title">Seu estúdio está pronto</string>
     <string name="library_empty_subtitle">Importe uma ou mais fotografias da galeria ou capture com a câmera para iniciar a edição não destrutiva.</string>
