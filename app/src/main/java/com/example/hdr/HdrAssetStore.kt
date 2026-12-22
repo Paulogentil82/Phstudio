@@ -57,7 +57,7 @@ class HdrAssetStore(context: Context, private val moshi: Moshi) {
     }
 
     /** Loads a persisted float HDR asset or returns `null` if missing/corrupted. */
-    fun loadFloatHdrAsset(assetId: String?): HdrImageBuffer? {
+    fun loadFloatHdrAsset(assetId: String?, maxLongEdge: Int? = null): HdrImageBuffer? {
         if (assetId.isNullOrBlank()) return null
         val file = File(dir, "$assetId.phhdr")
         if (!file.isFile) return null
@@ -74,11 +74,34 @@ class HdrAssetStore(context: Context, private val moshi: Moshi) {
                 val isScene = inp.readBoolean()
                 val sdrWhite = inp.readFloat().takeIf { it.isFinite() && it > 0f } ?: 1f
                 val bitDepth = inp.readInt().coerceIn(8, 32)
-                val n = w * h
-                val r = FloatArray(n) { inp.readFloat() }
-                val g = FloatArray(n) { inp.readFloat() }
-                val b = FloatArray(n) { inp.readFloat() }
-                HdrImageBuffer(w, h, r, g, b, cs, tf, isScene, sdrWhite, bitDepth)
+                val maxEdge = maxLongEdge?.coerceAtLeast(1) ?: maxOf(w, h)
+                val scale = minOf(1f, maxEdge.toFloat() / maxOf(w, h))
+                val outW = (w * scale).toInt().coerceAtLeast(1)
+                val outH = (h * scale).toInt().coerceAtLeast(1)
+                val result = HdrImageBuffer.allocate(outW, outH, cs, tf, isScene, sdrWhite, bitDepth)
+                if (outW == w && outH == h) {
+                    for (channel in listOf(result.r, result.g, result.b)) {
+                        for (i in channel.indices) channel[i] = inp.readFloat()
+                    }
+                } else {
+                    val row = ByteArray(Math.multiplyExact(w, 4))
+                    val samples = java.nio.ByteBuffer.wrap(row).asFloatBuffer()
+                    val sourceX = IntArray(outW) { x ->
+                        ((x + 0.5f) * w / outW - 0.5f).toInt().coerceIn(0, w - 1)
+                    }
+                    for (channel in listOf(result.r, result.g, result.b)) {
+                        var targetY = 0
+                        for (y in 0 until h) {
+                            inp.readFully(row)
+                            if (targetY < outH &&
+                                ((targetY + 0.5f) * h / outH - 0.5f).toInt().coerceIn(0, h - 1) == y) {
+                                for (x in 0 until outW) channel[targetY * outW + x] = samples[sourceX[x]]
+                                targetY++
+                            }
+                        }
+                    }
+                }
+                result
             }
         }.getOrNull()
     }

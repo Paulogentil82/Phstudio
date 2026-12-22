@@ -158,7 +158,7 @@ object UltraHdrCodec {
         var inSample = 1
         if (maxLongEdge != null && maxLongEdge > 0) {
             val maxDim = max(bounds.outWidth, bounds.outHeight)
-            while (maxDim / (inSample * 2) >= maxLongEdge) {
+            while (maxDim / inSample > maxLongEdge) {
                 inSample *= 2
             }
         }
@@ -168,23 +168,44 @@ object UltraHdrCodec {
             inMutable = false
         }
         val rawPrimary = BitmapFactory.decodeByteArray(jpegBytes, 0, primaryEnd, decodeOpts) ?: return null
-        val orientedPrimary = applyExifOrientation(rawPrimary, exifOrientation)
-
-        // Decode secondary Gain Map JPEG
-        val gmOpts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        val rawGm = BitmapFactory.decodeByteArray(jpegBytes, secondaryOffset, secondaryLen, gmOpts) ?: return null
-        val orientedGm = applyExifOrientation(rawGm, exifOrientation)
-
-        val gainMap = runCatching {
-            DecodedGainMap.fromBitmap(orientedGm, meta.gainMapMetadata)
-        }.getOrNull() ?: return null
-
-        if (orientedGm !== rawGm) rawGm.recycle()
-        return DecodedUltraHdrImage(
-            sdrBitmap = orientedPrimary,
-            gainMap = gainMap,
-            metadata = meta.copy(gainMapMetadata = gainMap.metadata)
-        )
+        val orientedPrimary = try {
+            applyExifOrientation(rawPrimary, exifOrientation)
+        } catch (failure: Throwable) {
+            rawPrimary.recycle()
+            throw failure
+        }
+        if (orientedPrimary !== rawPrimary) rawPrimary.recycle()
+        var primaryTransferred = false
+        try {
+            val gmBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(jpegBytes, secondaryOffset, secondaryLen, gmBounds)
+            if (gmBounds.outWidth <= 0 || gmBounds.outHeight <= 0) return null
+            val gmOpts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                if (maxLongEdge != null && maxLongEdge > 0) {
+                    while (max(gmBounds.outWidth, gmBounds.outHeight) / inSampleSize.coerceAtLeast(1) > maxLongEdge) {
+                        inSampleSize = inSampleSize.coerceAtLeast(1) * 2
+                    }
+                }
+            }
+            val rawGm = BitmapFactory.decodeByteArray(jpegBytes, secondaryOffset, secondaryLen, gmOpts) ?: return null
+            val orientedGm = try {
+                applyExifOrientation(rawGm, exifOrientation)
+            } catch (failure: Throwable) {
+                rawGm.recycle()
+                throw failure
+            }
+            if (orientedGm !== rawGm) rawGm.recycle()
+            val gainMap = try {
+                runCatching { DecodedGainMap.fromBitmap(orientedGm, meta.gainMapMetadata) }.getOrNull() ?: return null
+            } finally {
+                orientedGm.recycle()
+            }
+            primaryTransferred = true
+            return DecodedUltraHdrImage(orientedPrimary, gainMap, meta.copy(gainMapMetadata = gainMap.metadata))
+        } finally {
+            if (!primaryTransferred) orientedPrimary.recycle()
+        }
     }
 
     /**

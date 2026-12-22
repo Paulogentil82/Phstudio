@@ -16,6 +16,13 @@ import javax.imageio.ImageIO
 class PhStudio18OutOfCoreTest {
     @get:Rule val files = TemporaryFolder()
 
+    @Test fun boundedJpegInspectionRejectsOversizedInput() {
+        val bytes = ByteArray(100) { it.toByte() }
+        assertArrayEquals(bytes, com.example.imageprocessing.ImageDecoderUtil.readBounded(bytes.inputStream(), 100))
+        assertNull(com.example.imageprocessing.ImageDecoderUtil.readBounded(bytes.inputStream(), 99))
+        assertArrayEquals(bytes, com.example.imageprocessing.ImageDecoderUtil.readBounded(bytes.inputStream(), 101))
+    }
+
     @Test fun seekableDngRowsMatchDecoderAndDevelopedInterior() {
         for (linear in listOf(false, true)) for (order in listOf(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN)) for (compression in listOf(1, 7, 8)) {
             val bytes = DngTestFixtureBuilder.buildDngBytes(width = 41, height = 274, bitDepth = 16,

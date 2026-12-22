@@ -56,6 +56,22 @@ object ImageDecoderUtil {
     /**
      * Estimates peak heap needed for source + tiled destination ARGB_8888 bitmaps + reusable tile buffers.
      */
+    /** Reads a compressed source only when it fits the declared inspection budget. */
+    internal fun readBounded(input: java.io.InputStream, limit: Int): ByteArray? {
+        require(limit > 0)
+        val output = java.io.ByteArrayOutputStream(minOf(limit, 65536))
+        val chunk = ByteArray(65536)
+        var remaining = limit
+        while (remaining > 0) {
+            val count = input.read(chunk, 0, minOf(chunk.size, remaining))
+            if (count < 0) return output.toByteArray()
+            if (count == 0) continue
+            output.write(chunk, 0, count)
+            remaining -= count
+        }
+        return if (input.read() == -1) output.toByteArray() else null
+    }
+
     fun estimateExportMemory(
         width: Int,
         height: Int,

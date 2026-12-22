@@ -55,13 +55,10 @@ object HdrMemoryEstimator {
         val srcMax = max(sourceWidth, sourceHeight).coerceAtLeast(1)
         val rt = Runtime.getRuntime()
         val freeHeap = availableHeapOverride ?: (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory()))
-        val budgetEdge = when {
-            freeHeap < 64L * 1024L * 1024L -> 768
-            freeHeap < 128L * 1024L * 1024L -> 1080
-            freeHeap < 256L * 1024L * 1024L -> 1440
-            else -> requestedMaxEdge
-        }
-        return min(srcMax, min(requestedMaxEdge, budgetEdge)).coerceAtLeast(256)
+        // The editor may hold several float RGB planes, creative scratch buffers and a display bitmap.
+        val workingBudget = (freeHeap.coerceAtLeast(0L) * 0.55).toLong()
+        val budgetEdge = kotlin.math.sqrt(workingBudget / 160.0).toInt().coerceAtLeast(256)
+        return minOf(srcMax, requestedMaxEdge.coerceAtLeast(1), budgetEdge)
     }
 
     /**

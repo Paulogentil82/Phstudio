@@ -159,7 +159,7 @@ class ProjectRepository(
             // Inspect genuine binary Ultra HDR gain map & embedded ICC profile for JPEG files
             if (formatLabel == "JPEG") {
                 val jpegBytes = runCatching {
-                    ImageDecoderUtil.openStream(context, durableUri)?.use { it.readBytes() }
+                    ImageDecoderUtil.openStream(context, durableUri)?.use { ImageDecoderUtil.readBounded(it, 32 * 1024 * 1024) }
                 }.getOrNull()
                 if (jpegBytes != null && jpegBytes.isNotEmpty()) {
                     val hdrInfo = com.example.hdr.UltraHdrCodec.inspectJpegBytes(jpegBytes)

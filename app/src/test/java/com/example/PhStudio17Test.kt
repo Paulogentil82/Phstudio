@@ -653,6 +653,18 @@ class PhStudio17Test {
             assertArrayEquals(hdrBuf.g.copyOfRange(start, hdrBuf.pixelCount), band.g, 0f)
             assertArrayEquals(hdrBuf.b.copyOfRange(start, hdrBuf.pixelCount), band.b, 0f)
         }
+        val preview = requireNotNull(hdrStore.loadFloatHdrAsset(assetId, 20))
+        assertEquals(20, preview.width)
+        assertEquals(15, preview.height)
+        for (y in 0 until preview.height) for (x in 0 until preview.width) {
+            val sourceX = ((x + 0.5f) * hdrBuf.width / preview.width - 0.5f).toInt()
+            val sourceY = ((y + 0.5f) * hdrBuf.height / preview.height - 0.5f).toInt()
+            val sourceIndex = sourceY * hdrBuf.width + sourceX
+            val index = y * preview.width + x
+            assertEquals(hdrBuf.r[sourceIndex], preview.r[index], 0f)
+            assertEquals(hdrBuf.g[sourceIndex], preview.g[index], 0f)
+            assertEquals(hdrBuf.b[sourceIndex], preview.b[index], 0f)
+        }
         val reloaded = hdrStore.loadFloatHdrAsset(assetId)
         assertNotNull(reloaded)
         assertEquals(hdrBuf.maxChannelValue(), reloaded!!.maxChannelValue(), 1e-4f)

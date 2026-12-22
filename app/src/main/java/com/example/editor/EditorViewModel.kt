@@ -72,6 +72,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 enum class EditorToolCategory(val labelPt: String) {
@@ -202,6 +204,7 @@ class EditorViewModel(
     // Separate RAW sensor & developed float preview caches so Light/Color/HSL/LUT edits never re-demosaic
     private var cachedRawFrame: com.example.raw.RawDecodedFrame? = null
     private var cachedRawPreviewMaxEdge: Int = 1440
+    private var hdrPreviewMaxEdge: Int = 1080
     private var cachedDevelopedFastKey: com.example.raw.RawDevelopmentSettings? = null
     private var cachedDevelopedFastFloat: com.example.raw.FloatRgbBuffer? = null
     private var cachedDevelopedHqKey: com.example.raw.RawDevelopmentSettings? = null
@@ -210,11 +213,13 @@ class EditorViewModel(
     // PH Studio 1.7: Cached scene-linear HDR buffers (fast + HQ) so HDR edits never re-decode GainMap/file
     private var cachedHdrHqLinear: com.example.hdr.HdrImageBuffer? = null
     private var cachedHdrFastLinear: com.example.hdr.HdrImageBuffer? = null
-    private var cachedHdrRawKey: com.example.raw.RawDevelopmentSettings? = null
+    private var cachedHdrRawFastKey: com.example.raw.RawDevelopmentSettings? = null
+    private var cachedHdrRawHqKey: com.example.raw.RawDevelopmentSettings? = null
     private var cachedHdrRawHqLinear: com.example.hdr.HdrImageBuffer? = null
     private var cachedHdrRawFastLinear: com.example.hdr.HdrImageBuffer? = null
 
     private var renderJob: Job? = null
+    private val renderMutex = Mutex()
     private var aiMaskJob: Job? = null
     private var restorationJob: Job? = null
     private var thumbPersistJob: Job? = null
@@ -276,88 +281,219 @@ class EditorViewModel(
     private fun loadProject() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val project = container.projectRepository.getProject(projectId)
-            if (project == null) {
-                _uiState.update {
-                    it.copy(isLoading = false, errorMessage = "Projeto não encontrado.")
+            try {
+                val project = container.projectRepository.getProject(projectId)
+                if (project == null) {
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = "Projeto não encontrado.")
+                    }
+                    return@launch
                 }
-                return@launch
-            }
 
-            val prefs = container.preferencesRepository.preferences.first()
-            val uri = Uri.parse(project.original.uriString)
-            cachedRawPreviewMaxEdge = prefs.previewQuality.maxLongEdgePx
-
-            val restoredHistory = if (project.editHistory.entries.isNotEmpty()) {
-                project.editHistory
-            } else {
-                EditHistory(
-                    entries = listOf(EditHistoryEntry("Estado inicial", adjustments = project.adjustments)),
-                    currentIndex = 0
+                val prefs = container.preferencesRepository.preferences.first()
+                val uri = Uri.parse(project.original.uriString)
+                cachedRawPreviewMaxEdge = prefs.previewQuality.maxLongEdgePx
+                hdrPreviewMaxEdge = com.example.hdr.HdrMemoryEstimator.computeAdaptivePreviewEdge(
+                    project.original.width, project.original.height, minOf(1440, prefs.previewQuality.maxLongEdgePx)
                 )
-            }
 
-            val initialMissingLut = resolveMissingLutId(project.adjustments)
-
-            if (project.original.isRaw) {
-                // Optional temporary embedded preview strictly while decoding real sensor data
-                val tempEmbedded = withContext(Dispatchers.IO) {
-                    com.example.raw.RawImageDecoder.extractEmbeddedThumbnailBitmapOnly(
-                        container.appContext,
-                        uri,
-                        maxLongEdge = 1080
+                val restoredHistory = if (project.editHistory.entries.isNotEmpty()) {
+                    project.editHistory
+                } else {
+                    EditHistory(
+                        entries = listOf(EditHistoryEntry("Estado inicial", adjustments = project.adjustments)),
+                        currentIndex = 0
                     )
                 }
-                if (tempEmbedded != null) {
+
+                val initialMissingLut = resolveMissingLutId(project.adjustments)
+
+                if (project.original.isRaw) {
+                    // Optional temporary embedded preview strictly while decoding real sensor data
+                    val tempEmbedded = withContext(Dispatchers.IO) {
+                        com.example.raw.RawImageDecoder.extractEmbeddedThumbnailBitmapOnly(
+                            container.appContext,
+                            uri,
+                            maxLongEdge = 1080
+                        )
+                    }
+                    if (tempEmbedded != null) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                project = project,
+                                isRawProject = true,
+                                rawMetadata = project.original.rawMetadata,
+                                isShowingTemporaryEmbeddedPreview = true,
+                                originalBitmap = tempEmbedded,
+                                processedBitmap = tempEmbedded,
+                                adjustments = project.adjustments,
+                                history = restoredHistory,
+                                selectedTool = EditorToolCategory.RAW,
+                                missingLutId = initialMissingLut
+                            )
+                        }
+                    }
+
+                    val rawFrameResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            com.example.raw.RawImageDecoder.decodeFromUri(container.appContext, uri)
+                        }
+                    }
+                    val rawFrame = rawFrameResult.getOrNull()
+                    if (rawFrame == null) {
+                        val err = rawFrameResult.exceptionOrNull()?.localizedMessage
+                            ?: "Não foi possível decodificar o arquivo RAW/DNG original."
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                isShowingTemporaryEmbeddedPreview = false,
+                                errorMessage = err
+                            )
+                        }
+                        return@launch
+                    }
+
+                    cachedRawFrame = rawFrame
+                    val neutralRawSettings = com.example.raw.RawDevelopmentSettings.fromMetadataDefaults(rawFrame.metadata)
+                    val baselineFloat = com.example.raw.RawProcessingEngine.develop(
+                        frame = rawFrame,
+                        settings = neutralRawSettings,
+                        maxLongEdge = prefs.previewQuality.maxLongEdgePx
+                    )
+                    val baselineBmp = withContext(Dispatchers.Default) { baselineFloat.toDisplayBitmap8Bit() }
+                    val fastBaseline = withContext(Dispatchers.Default) { scaleDownForMaxEdge(baselineBmp, 640) }
+                    val thumbSrc = withContext(Dispatchers.Default) { scaleDownForMaxEdge(fastBaseline, 136) }
+
+                    highResSourceBitmap = baselineBmp
+                    fastSourceBitmap = fastBaseline
+                    presetSourceBitmap = thumbSrc
+
+                    val optMeta = withContext(Dispatchers.IO) {
+                        OpticalMetadataAnalyzer.analyzePhoto(
+                            context = container.appContext,
+                            uri = uri,
+                            mimeType = project.original.mimeType,
+                            width = rawFrame.metadata.effectiveWidth.takeIf { it > 0 } ?: baselineBmp.width,
+                            height = rawFrame.metadata.effectiveHeight.takeIf { it > 0 } ?: baselineBmp.height,
+                            rawMetadata = rawFrame.metadata
+                        )
+                    }
+                    val optMatch = withContext(Dispatchers.Default) {
+                        container.lensProfileRepository.matchForMetadata(optMeta)
+                    }
+                    val initialAdjustments = if (project.adjustments.optical.correctionStatus == OpticalCorrectionStatus.NOT_ANALYZED) {
+                        project.adjustments.copy(
+                            optical = project.adjustments.optical.copy(
+                                correctionStatus = optMatch.recommendedStatus
+                            )
+                        )
+                    } else {
+                        project.adjustments
+                    }
+
+                    val displayReport = com.example.hdr.HdrDisplayCapabilities.query(
+                        context = container.appContext,
+                        isHdrEditingActive = !initialAdjustments.hdr.isNeutral(),
+                        previewMode = initialAdjustments.hdr.previewMode
+                    )
+
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             project = project,
                             isRawProject = true,
-                            rawMetadata = project.original.rawMetadata,
-                            isShowingTemporaryEmbeddedPreview = true,
-                            originalBitmap = tempEmbedded,
-                            processedBitmap = tempEmbedded,
-                            adjustments = project.adjustments,
+                            rawMetadata = rawFrame.metadata,
+                            isShowingTemporaryEmbeddedPreview = false,
+                            adjustments = initialAdjustments,
+                            originalBitmap = baselineBmp,
+                            gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
+                            isGpuPreviewActive = false,
                             history = restoredHistory,
                             selectedTool = EditorToolCategory.RAW,
-                            missingLutId = initialMissingLut
+                            missingLutId = initialMissingLut,
+                            selectedMaskId = initialAdjustments.masks.layers.firstOrNull()?.id,
+                            opticalMetadata = optMeta,
+                            lensProfileMatch = optMatch,
+                            hdrMetadata = project.original.hdrMetadata,
+                            hdrDisplayReport = displayReport,
+                            isHdrActive = !initialAdjustments.hdr.isNeutral()
                         )
+                    }
+
+                    triggerRender(initialAdjustments, interactive = false)
+                    return@launch
+                }
+
+                // PH Studio 1.7: Check for persisted merged HDR asset or Ultra HDR JPEG source
+                val persistedHdrAssetId = project.adjustments.hdr.hdrAssetId
+                var loadedHdrMeta = project.original.hdrMetadata
+                if (!persistedHdrAssetId.isNullOrBlank() && container.hdrAssetStore.hasAsset(persistedHdrAssetId)) {
+                    val loadedLinear = withContext(Dispatchers.IO) {
+                        container.hdrAssetStore.loadFloatHdrAsset(persistedHdrAssetId, hdrPreviewMaxEdge)
+                    }
+                    if (loadedLinear != null) {
+                        cachedHdrHqLinear = loadedLinear
+                        cachedHdrFastLinear = downsampleHdrBuffer(loadedLinear, 640)
+                    }
+                } else {
+                    // Inspect for genuine Ultra HDR JPEG gain map
+                    val ultraDecoded = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val bytes = ImageDecoderUtil.openStream(container.appContext, uri)?.use { ImageDecoderUtil.readBounded(it, 32 * 1024 * 1024) }
+                            if (bytes != null && bytes.size <= 32 * 1024 * 1024) {
+                                val meta = com.example.hdr.UltraHdrCodec.inspectJpegBytes(bytes)
+                                if (meta.isUltraHdr && meta.hasGainMap) {
+                                    com.example.hdr.UltraHdrCodec.decodeUltraHdrJpeg(
+                                        jpegBytes = bytes,
+                                        maxLongEdge = hdrPreviewMaxEdge
+                                    )
+                                } else {
+                                    if (loadedHdrMeta == null) loadedHdrMeta = meta
+                                    null
+                                }
+                            } else null
+                        }.getOrNull()
+                    }
+                    if (ultraDecoded != null) {
+                        loadedHdrMeta = ultraDecoded.metadata
+                        val sdrLin = withContext(Dispatchers.Default) {
+                            com.example.hdr.HdrImageBuffer.fromSdrBitmapLinear(
+                                ultraDecoded.sdrBitmap,
+                                sourceSpace = ultraDecoded.metadata.detectedColorSpace
+                            )
+                        }
+                        val hdrLin = withContext(Dispatchers.Default) {
+                            com.example.hdr.GainMapProcessor.reconstructHdr(sdrLin, ultraDecoded.gainMap)
+                        }
+                        cachedHdrHqLinear = hdrLin
+                        cachedHdrFastLinear = withContext(Dispatchers.Default) { downsampleHdrBuffer(hdrLin, 640) }
+                        ultraDecoded.sdrBitmap.recycle()
                     }
                 }
 
-                val rawFrameResult = withContext(Dispatchers.IO) {
-                    runCatching {
-                        com.example.raw.RawImageDecoder.decodeFromUri(container.appContext, uri)
-                    }
+                val highRes = withContext(Dispatchers.IO) {
+                    ImageDecoderUtil.decodeBitmap(container.appContext, uri, prefs.previewQuality.maxLongEdgePx)
                 }
-                val rawFrame = rawFrameResult.getOrNull()
-                if (rawFrame == null) {
-                    val err = rawFrameResult.exceptionOrNull()?.localizedMessage
-                        ?: "Não foi possível decodificar o arquivo RAW/DNG original."
+                if (highRes == null) {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            isShowingTemporaryEmbeddedPreview = false,
-                            errorMessage = err
+                            errorMessage = "Não foi possível carregar a imagem original. Verifique se o arquivo ainda existe."
                         )
                     }
                     return@launch
                 }
 
-                cachedRawFrame = rawFrame
-                val neutralRawSettings = com.example.raw.RawDevelopmentSettings.fromMetadataDefaults(rawFrame.metadata)
-                val baselineFloat = com.example.raw.RawProcessingEngine.develop(
-                    frame = rawFrame,
-                    settings = neutralRawSettings,
-                    maxLongEdge = prefs.previewQuality.maxLongEdgePx
-                )
-                val baselineBmp = withContext(Dispatchers.Default) { baselineFloat.toDisplayBitmap8Bit() }
-                val fastBaseline = withContext(Dispatchers.Default) { scaleDownForMaxEdge(baselineBmp, 640) }
-                val thumbSrc = withContext(Dispatchers.Default) { scaleDownForMaxEdge(fastBaseline, 136) }
+                val fast = withContext(Dispatchers.Default) {
+                    scaleDownForMaxEdge(highRes, 640)
+                }
+                val thumbSrc = withContext(Dispatchers.Default) {
+                    scaleDownForMaxEdge(fast, 136)
+                }
 
-                highResSourceBitmap = baselineBmp
-                fastSourceBitmap = fastBaseline
+                highResSourceBitmap = highRes
+                fastSourceBitmap = fast
                 presetSourceBitmap = thumbSrc
 
                 val optMeta = withContext(Dispatchers.IO) {
@@ -365,9 +501,9 @@ class EditorViewModel(
                         context = container.appContext,
                         uri = uri,
                         mimeType = project.original.mimeType,
-                        width = rawFrame.metadata.effectiveWidth.takeIf { it > 0 } ?: baselineBmp.width,
-                        height = rawFrame.metadata.effectiveHeight.takeIf { it > 0 } ?: baselineBmp.height,
-                        rawMetadata = rawFrame.metadata
+                        width = project.original.width.takeIf { it > 0 } ?: highRes.width,
+                        height = project.original.height.takeIf { it > 0 } ?: highRes.height,
+                        rawMetadata = null
                     )
                 }
                 val optMatch = withContext(Dispatchers.Default) {
@@ -393,150 +529,30 @@ class EditorViewModel(
                     it.copy(
                         isLoading = false,
                         project = project,
-                        isRawProject = true,
-                        rawMetadata = rawFrame.metadata,
-                        isShowingTemporaryEmbeddedPreview = false,
+                        isRawProject = false,
+                        rawMetadata = null,
                         adjustments = initialAdjustments,
-                        originalBitmap = baselineBmp,
+                        originalBitmap = highRes,
                         gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
-                        isGpuPreviewActive = false,
                         history = restoredHistory,
-                        selectedTool = EditorToolCategory.RAW,
                         missingLutId = initialMissingLut,
                         selectedMaskId = initialAdjustments.masks.layers.firstOrNull()?.id,
                         opticalMetadata = optMeta,
                         lensProfileMatch = optMatch,
-                        hdrMetadata = project.original.hdrMetadata,
+                        hdrMetadata = loadedHdrMeta,
                         hdrDisplayReport = displayReport,
                         isHdrActive = !initialAdjustments.hdr.isNeutral()
                     )
                 }
 
                 triggerRender(initialAdjustments, interactive = false)
-                return@launch
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: OutOfMemoryError) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = "Memória insuficiente para abrir a foto. Reduza a qualidade da prévia nas configurações.") }
+            } catch (failure: Exception) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = failure.localizedMessage ?: "Não foi possível abrir o projeto.") }
             }
-
-            // PH Studio 1.7: Check for persisted merged HDR asset or Ultra HDR JPEG source
-            val persistedHdrAssetId = project.adjustments.hdr.hdrAssetId
-            var loadedHdrMeta = project.original.hdrMetadata
-            if (!persistedHdrAssetId.isNullOrBlank() && container.hdrAssetStore.hasAsset(persistedHdrAssetId)) {
-                val loadedLinear = withContext(Dispatchers.IO) {
-                    container.hdrAssetStore.loadFloatHdrAsset(persistedHdrAssetId)
-                }
-                if (loadedLinear != null) {
-                    cachedHdrHqLinear = loadedLinear
-                    cachedHdrFastLinear = downsampleHdrBuffer(loadedLinear, 640)
-                }
-            } else {
-                // Inspect for genuine Ultra HDR JPEG gain map
-                val ultraDecoded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val bytes = ImageDecoderUtil.openStream(container.appContext, uri)?.use { it.readBytes() }
-                        if (bytes != null && bytes.size <= 32 * 1024 * 1024) {
-                            val meta = com.example.hdr.UltraHdrCodec.inspectJpegBytes(bytes)
-                            if (meta.isUltraHdr && meta.hasGainMap) {
-                                com.example.hdr.UltraHdrCodec.decodeUltraHdrJpeg(
-                                    jpegBytes = bytes,
-                                    maxLongEdge = prefs.previewQuality.maxLongEdgePx
-                                )
-                            } else {
-                                if (loadedHdrMeta == null) loadedHdrMeta = meta
-                                null
-                            }
-                        } else null
-                    }.getOrNull()
-                }
-                if (ultraDecoded != null) {
-                    loadedHdrMeta = ultraDecoded.metadata
-                    val sdrLin = withContext(Dispatchers.Default) {
-                        com.example.hdr.HdrImageBuffer.fromSdrBitmapLinear(
-                            ultraDecoded.sdrBitmap,
-                            sourceSpace = ultraDecoded.metadata.detectedColorSpace
-                        )
-                    }
-                    val hdrLin = withContext(Dispatchers.Default) {
-                        com.example.hdr.GainMapProcessor.reconstructHdr(sdrLin, ultraDecoded.gainMap)
-                    }
-                    cachedHdrHqLinear = hdrLin
-                    cachedHdrFastLinear = withContext(Dispatchers.Default) { downsampleHdrBuffer(hdrLin, 640) }
-                    ultraDecoded.sdrBitmap.recycle()
-                }
-            }
-
-            val highRes = withContext(Dispatchers.IO) {
-                ImageDecoderUtil.decodeBitmap(container.appContext, uri, prefs.previewQuality.maxLongEdgePx)
-            }
-            if (highRes == null) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = "Não foi possível carregar a imagem original. Verifique se o arquivo ainda existe."
-                    )
-                }
-                return@launch
-            }
-
-            val fast = withContext(Dispatchers.Default) {
-                scaleDownForMaxEdge(highRes, 640)
-            }
-            val thumbSrc = withContext(Dispatchers.Default) {
-                scaleDownForMaxEdge(fast, 136)
-            }
-
-            highResSourceBitmap = highRes
-            fastSourceBitmap = fast
-            presetSourceBitmap = thumbSrc
-
-            val optMeta = withContext(Dispatchers.IO) {
-                OpticalMetadataAnalyzer.analyzePhoto(
-                    context = container.appContext,
-                    uri = uri,
-                    mimeType = project.original.mimeType,
-                    width = project.original.width.takeIf { it > 0 } ?: highRes.width,
-                    height = project.original.height.takeIf { it > 0 } ?: highRes.height,
-                    rawMetadata = null
-                )
-            }
-            val optMatch = withContext(Dispatchers.Default) {
-                container.lensProfileRepository.matchForMetadata(optMeta)
-            }
-            val initialAdjustments = if (project.adjustments.optical.correctionStatus == OpticalCorrectionStatus.NOT_ANALYZED) {
-                project.adjustments.copy(
-                    optical = project.adjustments.optical.copy(
-                        correctionStatus = optMatch.recommendedStatus
-                    )
-                )
-            } else {
-                project.adjustments
-            }
-
-            val displayReport = com.example.hdr.HdrDisplayCapabilities.query(
-                context = container.appContext,
-                isHdrEditingActive = !initialAdjustments.hdr.isNeutral(),
-                previewMode = initialAdjustments.hdr.previewMode
-            )
-
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    project = project,
-                    isRawProject = false,
-                    rawMetadata = null,
-                    adjustments = initialAdjustments,
-                    originalBitmap = highRes,
-                    gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
-                    history = restoredHistory,
-                    missingLutId = initialMissingLut,
-                    selectedMaskId = initialAdjustments.masks.layers.firstOrNull()?.id,
-                    opticalMetadata = optMeta,
-                    lensProfileMatch = optMatch,
-                    hdrMetadata = loadedHdrMeta,
-                    hdrDisplayReport = displayReport,
-                    isHdrActive = !initialAdjustments.hdr.isNeutral()
-                )
-            }
-
-            triggerRender(initialAdjustments, interactive = false)
         }
     }
 
@@ -2508,253 +2524,263 @@ class EditorViewModel(
     private fun triggerRender(settings: AdjustmentSettings, interactive: Boolean) {
         renderJob?.cancel()
         renderJob = viewModelScope.launch {
-            val state = _uiState.value
-            val applyCrop = state.selectedTool != EditorToolCategory.CROP &&
-                state.selectedTool != EditorToolCategory.RESTORATION &&
-                !state.isGuidedGeometryActive
-            val overlayMaskId = if (state.selectedTool == EditorToolCategory.MASKS && state.showMaskOverlay) {
-                state.selectedMaskId
-            } else null
+            renderMutex.withLock {
+                try {
+                val state = _uiState.value
+                val applyCrop = state.selectedTool != EditorToolCategory.CROP &&
+                    state.selectedTool != EditorToolCategory.RESTORATION &&
+                    !state.isGuidedGeometryActive
+                val overlayMaskId = if (state.selectedTool == EditorToolCategory.MASKS && state.showMaskOverlay) {
+                    state.selectedMaskId
+                } else null
 
-            val missingLut = resolveMissingLutId(settings)
-            if (state.missingLutId != missingLut) {
-                _uiState.update { it.copy(missingLutId = missingLut) }
-            }
-
-            val hdrActive = !settings.hdr.isNeutral()
-            val displayReport = com.example.hdr.HdrDisplayCapabilities.query(
-                context = container.appContext,
-                isHdrEditingActive = hdrActive,
-                previewMode = settings.hdr.previewMode
-            )
-            if (state.isHdrActive != hdrActive || state.hdrDisplayReport?.status != displayReport.status) {
-                _uiState.update { it.copy(isHdrActive = hdrActive, hdrDisplayReport = displayReport) }
-            }
-
-            // PH Studio 1.7: Genuine extended-range HDR & Wide-Gamut Soft Proofing pipeline
-            if (hdrActive) {
-                _uiState.update { it.copy(isGpuPreviewActive = false) }
-                val rawFrame = cachedRawFrame
-                val displaySpace = if (displayReport.isWideColorGamut) {
-                    com.example.domain.model.HdrColorSpace.DISPLAY_P3
-                } else {
-                    com.example.domain.model.HdrColorSpace.SRGB
+                val missingLut = resolveMissingLutId(settings)
+                if (state.missingLutId != missingLut) {
+                    _uiState.update { it.copy(missingLutId = missingLut) }
                 }
 
-                if (interactive) {
-                    val fastLin = acquireLinearHdrPreviewBuffer(
+                val hdrActive = !settings.hdr.isNeutral()
+                val displayReport = com.example.hdr.HdrDisplayCapabilities.query(
+                    context = container.appContext,
+                    isHdrEditingActive = hdrActive,
+                    previewMode = settings.hdr.previewMode
+                )
+                if (state.isHdrActive != hdrActive || state.hdrDisplayReport?.status != displayReport.status) {
+                    _uiState.update { it.copy(isHdrActive = hdrActive, hdrDisplayReport = displayReport) }
+                }
+
+                // PH Studio 1.7: Genuine extended-range HDR & Wide-Gamut Soft Proofing pipeline
+                if (hdrActive) {
+                    _uiState.update { it.copy(isGpuPreviewActive = false) }
+                    val rawFrame = cachedRawFrame
+                    val displaySpace = if (displayReport.isWideColorGamut) {
+                        com.example.domain.model.HdrColorSpace.DISPLAY_P3
+                    } else {
+                        com.example.domain.model.HdrColorSpace.SRGB
+                    }
+
+                    if (interactive) {
+                        val fastLin = acquireLinearHdrPreviewBuffer(
+                            rawFrame = rawFrame,
+                            settings = settings,
+                            fast = true
+                        )
+                        if (fastLin != null) {
+                            val fastRes = com.example.hdr.HdrProcessingEngine.process(
+                                sourceLinear = fastLin,
+                                settings = settings,
+                                creativeEngine = container.engine,
+                                displaySpace = displaySpace,
+                                applyCropAndGeometry = applyCrop,
+                                overlayMaskId = overlayMaskId,
+                                overlayMode = state.maskOverlayMode,
+                                resamplingQuality = OpticalResamplingQuality.BILINEAR_FAST,
+                                regenerateGainMap = false
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    processedBitmap = fastRes.previewBitmap,
+                                    hdrHistogram = fastRes.histogram,
+                                    softProofingStats = fastRes.softProofingStats,
+                                    isRendering = true
+                                )
+                            }
+                            delay(180)
+                        }
+                    }
+
+                    _uiState.update { it.copy(isRendering = true) }
+                    val hqLin = acquireLinearHdrPreviewBuffer(
                         rawFrame = rawFrame,
                         settings = settings,
-                        fast = true
+                        fast = false
+                    ) ?: return@launch
+
+                    val hqRes = com.example.hdr.HdrProcessingEngine.process(
+                        sourceLinear = hqLin,
+                        settings = settings,
+                        creativeEngine = container.engine,
+                        displaySpace = displaySpace,
+                        applyCropAndGeometry = applyCrop,
+                        overlayMaskId = overlayMaskId,
+                        overlayMode = state.maskOverlayMode,
+                        resamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED,
+                        regenerateGainMap = displayReport.isHdrCapable &&
+                            settings.hdr.previewMode == com.example.domain.model.HdrPreviewMode.HDR_ACTIVE
                     )
-                    if (fastLin != null) {
-                        val fastRes = com.example.hdr.HdrProcessingEngine.process(
-                            sourceLinear = fastLin,
+
+                    val presentedBitmap = when (settings.hdr.previewMode) {
+                        com.example.domain.model.HdrPreviewMode.ORIGINAL_SOURCE -> {
+                            highResSourceBitmap ?: hqRes.previewBitmap
+                        }
+                        com.example.domain.model.HdrPreviewMode.SDR_COMPATIBILITY,
+                        com.example.domain.model.HdrPreviewMode.SDR_TONE_MAPPED -> {
+                            hqRes.previewBitmap
+                        }
+                        com.example.domain.model.HdrPreviewMode.HDR_ACTIVE -> {
+                            if (hqRes.softProofingStats != null ||
+                                settings.hdr.showClippingOverlay ||
+                                settings.hdr.showOutOfGamutOverlay
+                            ) {
+                                hqRes.previewBitmap
+                            } else {
+                                com.example.hdr.HdrDisplayCapabilities.buildDisplayBitmap(
+                                    sdrBitmap = hqRes.sdrBitmap,
+                                    hdrBuffer = hqRes.hdrLinearBuffer,
+                                    gainMap = hqRes.regeneratedGainMap,
+                                    report = displayReport,
+                                    previewMode = settings.hdr.previewMode
+                                )
+                            }
+                        }
+                    }
+                    val sdrHist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqRes.sdrBitmap) }
+                    _uiState.update {
+                        it.copy(
+                            processedBitmap = presentedBitmap,
+                            histogram = sdrHist,
+                            hdrHistogram = hqRes.histogram,
+                            softProofingStats = hqRes.softProofingStats,
+                            isRendering = false
+                        )
+                    }
+                    return@launch
+                }
+
+                // Genuine high-bit-depth RAW preview pipeline with separate RAW development cache
+                val rawFrame = cachedRawFrame
+                if (state.isRawProject && rawFrame != null) {
+                    _uiState.update { it.copy(isGpuPreviewActive = false) }
+                    if (interactive) {
+                        val fastRawSettings = settings.rawDevelopment.copy(
+                            demosaicMethod = com.example.raw.RawDemosaicMethod.BILINEAR_FAST
+                        )
+                        val fastDeveloped = if (cachedDevelopedFastKey == fastRawSettings && cachedDevelopedFastFloat != null) {
+                            cachedDevelopedFastFloat!!
+                        } else {
+                            com.example.raw.RawProcessingEngine.develop(
+                                frame = rawFrame,
+                                settings = fastRawSettings,
+                                maxLongEdge = 640
+                            ).also {
+                                cachedDevelopedFastKey = fastRawSettings
+                                cachedDevelopedFastFloat = it
+                            }
+                        }
+                        val fastProcessed = container.engine.processFloatBuffer(
+                            source = fastDeveloped,
                             settings = settings,
-                            creativeEngine = container.engine,
-                            displaySpace = displaySpace,
                             applyCropAndGeometry = applyCrop,
                             overlayMaskId = overlayMaskId,
                             overlayMode = state.maskOverlayMode,
-                            resamplingQuality = OpticalResamplingQuality.BILINEAR_FAST,
-                            regenerateGainMap = false
+                            resamplingQuality = OpticalResamplingQuality.BILINEAR_FAST
                         )
-                        _uiState.update {
-                            it.copy(
-                                processedBitmap = fastRes.previewBitmap,
-                                hdrHistogram = fastRes.histogram,
-                                softProofingStats = fastRes.softProofingStats,
-                                isRendering = true
-                            )
-                        }
+                        val fastBmp = withContext(Dispatchers.Default) { fastProcessed.toDisplayBitmap8Bit() }
+                        _uiState.update { it.copy(processedBitmap = fastBmp, isRendering = true) }
                         delay(180)
                     }
-                }
 
-                _uiState.update { it.copy(isRendering = true) }
-                val hqLin = acquireLinearHdrPreviewBuffer(
-                    rawFrame = rawFrame,
-                    settings = settings,
-                    fast = false
-                ) ?: return@launch
-
-                val hqRes = com.example.hdr.HdrProcessingEngine.process(
-                    sourceLinear = hqLin,
-                    settings = settings,
-                    creativeEngine = container.engine,
-                    displaySpace = displaySpace,
-                    applyCropAndGeometry = applyCrop,
-                    overlayMaskId = overlayMaskId,
-                    overlayMode = state.maskOverlayMode,
-                    resamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED,
-                    regenerateGainMap = displayReport.isHdrCapable &&
-                        settings.hdr.previewMode == com.example.domain.model.HdrPreviewMode.HDR_ACTIVE
-                )
-
-                val presentedBitmap = when (settings.hdr.previewMode) {
-                    com.example.domain.model.HdrPreviewMode.ORIGINAL_SOURCE -> {
-                        highResSourceBitmap ?: hqRes.previewBitmap
-                    }
-                    com.example.domain.model.HdrPreviewMode.SDR_COMPATIBILITY,
-                    com.example.domain.model.HdrPreviewMode.SDR_TONE_MAPPED -> {
-                        hqRes.previewBitmap
-                    }
-                    com.example.domain.model.HdrPreviewMode.HDR_ACTIVE -> {
-                        if (hqRes.softProofingStats != null ||
-                            settings.hdr.showClippingOverlay ||
-                            settings.hdr.showOutOfGamutOverlay
-                        ) {
-                            hqRes.previewBitmap
-                        } else {
-                            com.example.hdr.HdrDisplayCapabilities.buildDisplayBitmap(
-                                sdrBitmap = hqRes.sdrBitmap,
-                                hdrBuffer = hqRes.hdrLinearBuffer,
-                                gainMap = hqRes.regeneratedGainMap,
-                                report = displayReport,
-                                previewMode = settings.hdr.previewMode
-                            )
-                        }
-                    }
-                }
-                val sdrHist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqRes.sdrBitmap) }
-                _uiState.update {
-                    it.copy(
-                        processedBitmap = presentedBitmap,
-                        histogram = sdrHist,
-                        hdrHistogram = hqRes.histogram,
-                        softProofingStats = hqRes.softProofingStats,
-                        isRendering = false
-                    )
-                }
-                return@launch
-            }
-
-            // Genuine high-bit-depth RAW preview pipeline with separate RAW development cache
-            val rawFrame = cachedRawFrame
-            if (state.isRawProject && rawFrame != null) {
-                _uiState.update { it.copy(isGpuPreviewActive = false) }
-                if (interactive) {
-                    val fastRawSettings = settings.rawDevelopment.copy(
-                        demosaicMethod = com.example.raw.RawDemosaicMethod.BILINEAR_FAST
-                    )
-                    val fastDeveloped = if (cachedDevelopedFastKey == fastRawSettings && cachedDevelopedFastFloat != null) {
-                        cachedDevelopedFastFloat!!
+                    _uiState.update { it.copy(isRendering = true) }
+                    val hqDeveloped = if (cachedDevelopedHqKey == settings.rawDevelopment && cachedDevelopedHqFloat != null) {
+                        cachedDevelopedHqFloat!!
                     } else {
                         com.example.raw.RawProcessingEngine.develop(
                             frame = rawFrame,
-                            settings = fastRawSettings,
-                            maxLongEdge = 640
+                            settings = settings.rawDevelopment,
+                            maxLongEdge = cachedRawPreviewMaxEdge
                         ).also {
-                            cachedDevelopedFastKey = fastRawSettings
-                            cachedDevelopedFastFloat = it
+                            cachedDevelopedHqKey = settings.rawDevelopment
+                            cachedDevelopedHqFloat = it
                         }
                     }
-                    val fastProcessed = container.engine.processFloatBuffer(
-                        source = fastDeveloped,
+                    val hqProcessed = container.engine.processFloatBuffer(
+                        source = hqDeveloped,
+                        settings = settings,
+                        applyCropAndGeometry = applyCrop,
+                        overlayMaskId = overlayMaskId,
+                        overlayMode = state.maskOverlayMode,
+                        resamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED
+                    )
+                    val hqBmp = withContext(Dispatchers.Default) { hqProcessed.toDisplayBitmap8Bit() }
+                    val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqBmp) }
+                    _uiState.update {
+                        it.copy(
+                            processedBitmap = hqBmp,
+                            histogram = hist,
+                            hdrHistogram = null,
+                            softProofingStats = null,
+                            isRendering = false
+                        )
+                    }
+                    return@launch
+                }
+
+                val canUseGpu = state.gpuAccelerationEnabled &&
+                    RuntimeShaderPreview.supportsFullSettingsOnGpu(settings, isRaw = state.isRawProject) &&
+                    !state.isSplitCompare &&
+                    overlayMaskId == null &&
+                    highResSourceBitmap != null
+
+                if (canUseGpu) {
+                    // GPU RuntimeShader renders directly on originalBitmap in EditorCanvas —
+                    // never apply adjustments twice!
+                    _uiState.update { it.copy(isGpuPreviewActive = true, isRendering = false, hdrHistogram = null, softProofingStats = null) }
+                    if (interactive) {
+                        delay(180)
+                    }
+                    val fastSrc = fastSourceBitmap ?: return@launch
+                    val histSample = container.engine.processBitmap(fastSrc, settings, applyCropAndGeometry = false)
+                    val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(histSample) }
+                    histSample.recycle()
+                    _uiState.update { it.copy(histogram = hist) }
+                    return@launch
+                }
+
+                _uiState.update { it.copy(isGpuPreviewActive = false) }
+
+                if (interactive) {
+                    // Fast responsive pass while dragging
+                    val fastSrc = fastSourceBitmap ?: return@launch
+                    val fastOut = container.engine.processBitmap(
+                        source = fastSrc,
                         settings = settings,
                         applyCropAndGeometry = applyCrop,
                         overlayMaskId = overlayMaskId,
                         overlayMode = state.maskOverlayMode,
                         resamplingQuality = OpticalResamplingQuality.BILINEAR_FAST
                     )
-                    val fastBmp = withContext(Dispatchers.Default) { fastProcessed.toDisplayBitmap8Bit() }
-                    _uiState.update { it.copy(processedBitmap = fastBmp, isRendering = true) }
+                    _uiState.update { it.copy(processedBitmap = fastOut, isRendering = true) }
+                    // Progressive refinement pass after brief settle
                     delay(180)
                 }
 
+                val hqSrc = highResSourceBitmap ?: return@launch
                 _uiState.update { it.copy(isRendering = true) }
-                val hqDeveloped = if (cachedDevelopedHqKey == settings.rawDevelopment && cachedDevelopedHqFloat != null) {
-                    cachedDevelopedHqFloat!!
-                } else {
-                    com.example.raw.RawProcessingEngine.develop(
-                        frame = rawFrame,
-                        settings = settings.rawDevelopment,
-                        maxLongEdge = cachedRawPreviewMaxEdge
-                    ).also {
-                        cachedDevelopedHqKey = settings.rawDevelopment
-                        cachedDevelopedHqFloat = it
-                    }
-                }
-                val hqProcessed = container.engine.processFloatBuffer(
-                    source = hqDeveloped,
+                val hqOut = container.engine.processBitmap(
+                    source = hqSrc,
                     settings = settings,
                     applyCropAndGeometry = applyCrop,
                     overlayMaskId = overlayMaskId,
                     overlayMode = state.maskOverlayMode,
                     resamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED
                 )
-                val hqBmp = withContext(Dispatchers.Default) { hqProcessed.toDisplayBitmap8Bit() }
-                val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqBmp) }
+                val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqOut) }
                 _uiState.update {
                     it.copy(
-                        processedBitmap = hqBmp,
+                        processedBitmap = hqOut,
                         histogram = hist,
                         hdrHistogram = null,
                         softProofingStats = null,
                         isRendering = false
                     )
                 }
-                return@launch
-            }
-
-            val canUseGpu = state.gpuAccelerationEnabled &&
-                RuntimeShaderPreview.supportsFullSettingsOnGpu(settings, isRaw = state.isRawProject) &&
-                !state.isSplitCompare &&
-                overlayMaskId == null &&
-                highResSourceBitmap != null
-
-            if (canUseGpu) {
-                // GPU RuntimeShader renders directly on originalBitmap in EditorCanvas —
-                // never apply adjustments twice!
-                _uiState.update { it.copy(isGpuPreviewActive = true, isRendering = false, hdrHistogram = null, softProofingStats = null) }
-                if (interactive) {
-                    delay(180)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: OutOfMemoryError) {
+                    _uiState.update { it.copy(isRendering = false, toastMessage = "Memória insuficiente para atualizar a prévia. Reduza a qualidade da prévia nas configurações.") }
+                } catch (failure: Exception) {
+                    _uiState.update { it.copy(isRendering = false, toastMessage = failure.localizedMessage ?: "Não foi possível atualizar a prévia.") }
                 }
-                val fastSrc = fastSourceBitmap ?: return@launch
-                val histSample = container.engine.processBitmap(fastSrc, settings, applyCropAndGeometry = false)
-                val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(histSample) }
-                histSample.recycle()
-                _uiState.update { it.copy(histogram = hist) }
-                return@launch
-            }
-
-            _uiState.update { it.copy(isGpuPreviewActive = false) }
-
-            if (interactive) {
-                // Fast responsive pass while dragging
-                val fastSrc = fastSourceBitmap ?: return@launch
-                val fastOut = container.engine.processBitmap(
-                    source = fastSrc,
-                    settings = settings,
-                    applyCropAndGeometry = applyCrop,
-                    overlayMaskId = overlayMaskId,
-                    overlayMode = state.maskOverlayMode,
-                    resamplingQuality = OpticalResamplingQuality.BILINEAR_FAST
-                )
-                _uiState.update { it.copy(processedBitmap = fastOut, isRendering = true) }
-                // Progressive refinement pass after brief settle
-                delay(180)
-            }
-
-            val hqSrc = highResSourceBitmap ?: return@launch
-            _uiState.update { it.copy(isRendering = true) }
-            val hqOut = container.engine.processBitmap(
-                source = hqSrc,
-                settings = settings,
-                applyCropAndGeometry = applyCrop,
-                overlayMaskId = overlayMaskId,
-                overlayMode = state.maskOverlayMode,
-                resamplingQuality = OpticalResamplingQuality.BICUBIC_REFINED
-            )
-            val hist = withContext(Dispatchers.Default) { HistogramAnalyzer.analyze(hqOut) }
-            _uiState.update {
-                it.copy(
-                    processedBitmap = hqOut,
-                    histogram = hist,
-                    hdrHistogram = null,
-                    softProofingStats = null,
-                    isRendering = false
-                )
             }
         }
     }
@@ -2770,24 +2796,29 @@ class EditorViewModel(
             } else {
                 settings.rawDevelopment
             }
-            if (fast && cachedHdrRawKey == rawSettings && cachedHdrRawFastLinear != null) {
+            if (fast && cachedHdrRawFastKey == rawSettings && cachedHdrRawFastLinear != null) {
                 return cachedHdrRawFastLinear
             }
-            if (!fast && cachedHdrRawKey == rawSettings && cachedHdrRawHqLinear != null) {
+            if (!fast && cachedHdrRawHqKey == rawSettings && cachedHdrRawHqLinear != null) {
                 return cachedHdrRawHqLinear
             }
             val developed = com.example.raw.RawProcessingEngine.develop(
                 frame = rawFrame,
                 settings = rawSettings,
-                maxLongEdge = if (fast) 640 else cachedRawPreviewMaxEdge,
+                maxLongEdge = if (fast) minOf(640, hdrPreviewMaxEdge) else hdrPreviewMaxEdge,
                 preserveExtendedHdrHeadroom = true
             )
             val linear = com.example.hdr.HdrImageBuffer.fromFloatRgbBuffer(
                 developed,
                 com.example.domain.model.HdrTransferFunction.LINEAR
             )
-            cachedHdrRawKey = rawSettings
-            if (fast) cachedHdrRawFastLinear = linear else cachedHdrRawHqLinear = linear
+            if (fast) {
+                cachedHdrRawFastKey = rawSettings
+                cachedHdrRawFastLinear = linear
+            } else {
+                cachedHdrRawHqKey = rawSettings
+                cachedHdrRawHqLinear = linear
+            }
             return linear
         }
 
@@ -2797,7 +2828,14 @@ class EditorViewModel(
         val srcBmp = (if (fast) fastSourceBitmap else highResSourceBitmap) ?: return null
         val detectedSpace = _uiState.value.hdrMetadata?.detectedColorSpace ?: com.example.domain.model.HdrColorSpace.SRGB
         return withContext(Dispatchers.Default) {
-            com.example.hdr.HdrImageBuffer.fromSdrBitmapLinear(srcBmp, sourceSpace = detectedSpace)
+            val safeEdge = if (fast) minOf(640, hdrPreviewMaxEdge) else hdrPreviewMaxEdge
+            val safeBitmap = if (maxOf(srcBmp.width, srcBmp.height) > safeEdge)
+                scaleDownForMaxEdge(srcBmp, safeEdge) else srcBmp
+            try {
+                com.example.hdr.HdrImageBuffer.fromSdrBitmapLinear(safeBitmap, sourceSpace = detectedSpace)
+            } finally {
+                if (safeBitmap !== srcBmp) safeBitmap.recycle()
+            }
         }.also { buf ->
             if (fast) cachedHdrFastLinear = buf else cachedHdrHqLinear = buf
         }
