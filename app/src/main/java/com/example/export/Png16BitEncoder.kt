@@ -79,7 +79,12 @@ object Png16BitEncoder {
 
         // Stream filtered 16-bit RGB scanlines through zlib Deflater into 64 KB IDAT chunks
         val idatSink = IdatChunkingStream(bos)
-        val deflater = Deflater(compressionLevel.coerceIn(Deflater.NO_COMPRESSION, Deflater.BEST_COMPRESSION))
+        val effectiveCompression = if (compressionLevel == Deflater.DEFAULT_COMPRESSION) {
+            Deflater.DEFAULT_COMPRESSION
+        } else {
+            compressionLevel.coerceIn(Deflater.NO_COMPRESSION, Deflater.BEST_COMPRESSION)
+        }
+        val deflater = Deflater(effectiveCompression)
         try {
             val rowBytes = w * 6
             val rawRow = ByteArray(rowBytes)
