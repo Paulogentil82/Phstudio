@@ -299,14 +299,20 @@ object ImageDecoderUtil {
             else -> "jpg"
         }
         val destFile = File(dir, "$projectId.$ext")
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output)
-                }
+        val partial = File.createTempFile("ph-original-", ".part", dir)
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw java.io.IOException("Não foi possível abrir a fotografia original.")
+            input.use {
+                FileOutputStream(partial).use { output -> it.copyTo(output) }
             }
+            if (partial.length() == 0L || !partial.renameTo(destFile)) {
+                throw java.io.IOException("Não foi possível salvar a fotografia original no armazenamento interno.")
+            }
+            return Uri.fromFile(destFile)
+        } finally {
+            partial.delete()
         }
-        return if (destFile.exists() && destFile.length() > 0L) Uri.fromFile(destFile) else uri
     }
 
     fun readExifOrientation(context: Context, uri: Uri): Int = runCatching {

@@ -52,7 +52,9 @@ import com.example.presets.BuiltInPresetsLibrary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -386,6 +388,58 @@ class PhStudioAuditTest {
             assertTrue(est200Mp.suggestedMaxEdge in 1080..3840)
         } finally {
             file.delete()
+        }
+    }
+
+    @Test
+    fun `corrupt image import does not create an unusable project`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, PhStudioDatabase::class.java).build()
+        val source = File.createTempFile("ph-corrupt-", ".jpg", context.cacheDir)
+        try {
+            source.writeBytes(byteArrayOf(1, 2, 3, 4))
+            val repo = ProjectRepository(context, db.photoProjectDao(), db.albumDao(), db.projectVersionDao(),
+                AdjustmentJsonSerializer(), engine)
+            assertTrue(runCatching { repo.importPhotos(listOf(Uri.fromFile(source))) }.isFailure)
+            assertTrue(repo.allProjects.first().isEmpty())
+        } finally {
+            source.delete()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `SDR streaming reserves halo for guided mask and local sharpening`() {
+        val layer = com.example.domain.model.MaskLayer("manual", "Gradiente", com.example.domain.model.MaskType.LINEAR_GRADIENT,
+            refinement = com.example.domain.model.MaskRefinementSettings(edgeSmoothness = 80f),
+            adjustments = com.example.domain.model.LocalMaskAdjustments(sharpness = 30f))
+        val settings = AdjustmentSettings(masks = com.example.domain.model.MaskSettings(listOf(layer)))
+        val plan = com.example.export.StreamingPngExport.Plan(Uri.parse("file:///tmp/test.jpg"), 4000, 3000, 8, 32, settings)
+        assertTrue(plan.halo >= com.example.imageprocessing.MaskProcessor.dependencyRadius(settings.masks, 4000, 3000))
+    }
+
+    @Test
+    fun `export rejects destinations that point to the original`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val source = File.createTempFile("ph-original-", ".png", context.cacheDir)
+        val bitmap = createRichTestBitmap(40, 24)
+        try {
+            source.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            val originalBytes = source.readBytes()
+            val uri = Uri.fromFile(source)
+            val project = PhotoProject("protect-original", OriginalImageReference(
+                uriString = uri.toString(), displayName = source.name, mimeType = "image/png",
+                width = 40, height = 24
+            ))
+            val settings = ExportSettings(format = ExportFormat.JPEG)
+            val exporter = ImageExporter(context, engine)
+            assertTrue(exporter.exportToFile(project, AdjustmentSettings(), settings, source).isFailure)
+            assertArrayEquals(originalBytes, source.readBytes())
+            assertTrue(exporter.exportToCustomUri(project, AdjustmentSettings(), settings, uri).isFailure)
+            assertArrayEquals(originalBytes, source.readBytes())
+        } finally {
+            bitmap.recycle()
+            source.delete()
         }
     }
 

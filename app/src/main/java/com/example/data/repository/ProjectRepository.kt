@@ -153,6 +153,13 @@ class ProjectRepository(
                 }
             }
 
+            if (basicMeta.width <= 0 || basicMeta.height <= 0) {
+                if (durableUri != uri && durableUri.scheme == "file") {
+                    durableUri.path?.let { File(it).delete() }
+                }
+                throw java.io.IOException("Não foi possível ler a fotografia. Verifique o formato e se o arquivo está íntegro.")
+            }
+
             var formatLabel = inferStandardFormatLabel(basicMeta.displayName, basicMeta.mimeType)
             var initialAdj = AdjustmentSettings()
 

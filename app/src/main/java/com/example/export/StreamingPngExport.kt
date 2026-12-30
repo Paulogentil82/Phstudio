@@ -56,7 +56,8 @@ internal object StreamingPngExport {
             a.hdr.isNeutral()
 
     private fun requiredHalo(a: AdjustmentSettings, width: Int, height: Int): Int =
-        com.example.imageprocessing.EffectsProcessor.computeRequiredHalo(a.effects, a.detail, width, height) +
+        com.example.imageprocessing.MaskProcessor.dependencyRadius(a.masks, width, height) +
+            com.example.imageprocessing.EffectsProcessor.computeRequiredHalo(a.effects, a.detail, width, height) +
             if (a.optical.enabled && !a.optical.defringe.isNeutral()) 4 else 0
 
     fun planOrNull(

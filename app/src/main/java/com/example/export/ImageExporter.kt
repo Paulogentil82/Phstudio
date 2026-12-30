@@ -222,6 +222,7 @@ class ImageExporter(
         onProgress: (Float) -> Unit = {}
     ): Result<ExportResult> = withContext(Dispatchers.IO) {
         runCatching {
+            requireDifferentDestination(Uri.parse(project.original.uriString), destinationUri)
             val rendered = renderForExport(project, adjustments, settings, onProgress)
             val tempFile = createUniqueTempFile(settings.format.extension)
             try {
@@ -277,6 +278,7 @@ class ImageExporter(
         onProgress: (Float) -> Unit = {}
     ): Result<ExportResult> = withContext(Dispatchers.IO) {
         runCatching {
+            requireDifferentDestination(Uri.parse(project.original.uriString), Uri.fromFile(outputFile))
             val rendered = renderForExport(project, adjustments, settings, onProgress)
             val tempFile = createUniqueTempFile(settings.format.extension)
             try {
@@ -314,6 +316,14 @@ class ImageExporter(
                 rendered.release()
                 tempFile.delete()
             }
+        }
+    }
+
+    private fun requireDifferentDestination(source: Uri, destination: Uri) {
+        val sameFile = source.scheme == "file" && destination.scheme == "file" &&
+            File(requireNotNull(source.path)).canonicalFile == File(requireNotNull(destination.path)).canonicalFile
+        require(source.normalizeScheme() != destination.normalizeScheme() && !sameFile) {
+            "Selecione um destino diferente da fotografia original."
         }
     }
 
