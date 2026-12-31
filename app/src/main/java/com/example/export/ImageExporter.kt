@@ -359,25 +359,27 @@ class ImageExporter(
         val policy = if (strictOriginal) DecodePolicy.STRICT_ORIGINAL else DecodePolicy.ADAPTIVE_PREVIEW
         val decodeLimit = if (strictOriginal) null else targetMaxEdge
 
-        val source = ImageDecoderUtil.decodeBitmap(
-            context = context,
-            uri = originalUri,
-            maxLongEdge = decodeLimit,
-            policy = policy
-        ) ?: error("Não foi possível decodificar a fotografia original. O arquivo pode estar corrompido ou indisponível.")
+        val preciseSource = if (settings.format.isHighBitDepth16) decodePng16ForExport(originalUri) else null
+        val source = if (preciseSource == null) {
+            ImageDecoderUtil.decodeBitmap(
+                context = context,
+                uri = originalUri,
+                maxLongEdge = decodeLimit,
+                policy = policy
+            ) ?: error("Não foi possível decodificar a fotografia original.")
+        } else null
 
-        val decodedW = source.width
-        val decodedH = source.height
-
+        val decodedW = preciseSource?.width ?: source!!.width
+        val decodedH = preciseSource?.height ?: source!!.height
         coroutineContext.ensureActive()
         onProgress(0.20f)
 
         // If user exports a non-RAW photo to 16-bit PNG/TIFF, run the full creative pipeline in 32-bit float
         if (settings.format.isHighBitDepth16) {
-            val floatSrc = try {
-                bitmapToFloatRgbBuffer(source)
+            val floatSrc = preciseSource ?: try {
+                bitmapToFloatRgbBuffer(source!!)
             } finally {
-                source.recycle()
+                source!!.recycle()
             }
             val processedFloat = engine.processFloatBuffer(
                 source = floatSrc,
@@ -414,7 +416,7 @@ class ImageExporter(
 
         val processed = try {
             engine.processBitmap(
-                source = source,
+                source = source!!,
                 settings = adjustments,
                 applyCropAndGeometry = true,
                 strictRequireLut = true,
@@ -424,7 +426,7 @@ class ImageExporter(
                 onProgress(0.20f + tileFrac * 0.48f)
             }
         } finally {
-            source.recycle()
+            source!!.recycle()
         }
 
         coroutineContext.ensureActive()
@@ -576,6 +578,42 @@ class ImageExporter(
         )
     }
 
+    /** Decode original PNG samples directly to floats for high-bit-depth exports. */
+    private suspend fun decodePng16ForExport(uri: Uri): FloatRgbBuffer? {
+        val active = coroutineContext
+        val srgbProfile by lazy { com.example.hdr.IccProfileManager.generateIccProfile(com.example.domain.model.HdrColorSpace.SRGB) }
+        val decoded = ImageDecoderUtil.openStream(context, uri)?.use { input ->
+            com.example.imageprocessing.Png16Decoder.decode(
+                input,
+                checkDimensions = { w, h ->
+                    com.example.hdr.HdrMemoryEstimator.requireWithinBudget(
+                        w, h, w.toLong() * h * 48L,
+                        operationLabelPt = "exportação PNG 16-bit"
+                    )
+                },
+                acceptIcc = { it.contentEquals(srgbProfile) },
+                checkCancellation = { active.ensureActive() }
+            )
+        } ?: return null
+        val buffer = FloatRgbBuffer(decoded.width, decoded.height, decoded.r, decoded.g, decoded.b, sourceBitDepth = 16)
+        return buffer.applyOrientation(ImageDecoderUtil.readExifOrientation(context, uri))
+    }
+
+    private fun toLinearSrgb(source: FloatRgbBuffer, check: () -> Unit): com.example.hdr.HdrImageBuffer {
+        val tf = com.example.domain.model.HdrColorSpace.SRGB.defaultTransfer
+        for (i in source.r.indices) {
+            if ((i and 65535) == 0) check()
+            source.r[i] = com.example.hdr.ColorManagementEngine.toLinear(source.r[i].toDouble(), tf).toFloat()
+            source.g[i] = com.example.hdr.ColorManagementEngine.toLinear(source.g[i].toDouble(), tf).toFloat()
+            source.b[i] = com.example.hdr.ColorManagementEngine.toLinear(source.b[i].toDouble(), tf).toFloat()
+        }
+        return com.example.hdr.HdrImageBuffer(
+            width = source.width, height = source.height, r = source.r, g = source.g, b = source.b,
+            colorSpace = com.example.domain.model.HdrColorSpace.LINEAR_EXTENDED_SRGB,
+            transferFunction = com.example.domain.model.HdrTransferFunction.LINEAR,
+            isSceneReferred = false, sourceBitDepth = 16
+        )
+    }
     private fun bitmapToFloatRgbBuffer(bitmap: Bitmap): FloatRgbBuffer {
         val w = bitmap.width
         val h = bitmap.height
@@ -686,6 +724,9 @@ class ImageExporter(
 
         val activeCtx = coroutineContext
         val cancelCheck: () -> Unit = { activeCtx.ensureActive() }
+        val precisePng = if (settings.format.isHighBitDepth16 && !project.original.isRaw &&
+            adjustments.hdr.hdrAssetId.isNullOrBlank()
+        ) decodePng16ForExport(originalUri) else null
         // 1. Acquire true linear source buffer
         val sourceLinear: com.example.hdr.HdrImageBuffer = when {
             !adjustments.hdr.hdrAssetId.isNullOrBlank() && hdrAssetStore?.hasAsset(adjustments.hdr.hdrAssetId) == true -> {
@@ -702,6 +743,7 @@ class ImageExporter(
                 ) { rawFrac -> onProgress(0.08f + rawFrac * 0.25f) }
                 com.example.hdr.HdrImageBuffer.fromFloatRgbBuffer(developed, com.example.domain.model.HdrTransferFunction.LINEAR)
             }
+            precisePng != null -> toLinearSrgb(precisePng, cancelCheck)
             else -> {
                 val rawBytes = ImageDecoderUtil.openStream(context, originalUri)?.use { it.readBytes() }
                 val ultra = rawBytes?.let { com.example.hdr.UltraHdrCodec.decodeUltraHdrJpeg(it, maxLongEdge = null) }
