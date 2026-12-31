@@ -128,39 +128,43 @@ object Png16Decoder {
         }
         val idat = IdatStream(input, next)
         val inflated = InflaterInputStream(idat)
-        val bpp = channels * 2
-        val rowSize = Math.multiplyExact(w, bpp)
-        var previous = ByteArray(rowSize)
-        var row = ByteArray(rowSize)
-        val count = Math.multiplyExact(w, h)
-        val r = FloatArray(count); val g = FloatArray(count); val b = FloatArray(count)
-        for (y in 0 until h) {
-            if ((y and 63) == 0) checkCancellation()
-            val ft = inflated.read()
-            if (ft !in 0..4) throw IOException("PNG: filtro ou dados inválidos.")
-            DataInputStream(inflated).readFully(row)
-            for (i in row.indices) {
-                val a = if (i >= bpp) row[i - bpp].toInt() and 255 else 0
-                val up = previous[i].toInt() and 255
-                val c = if (i >= bpp) previous[i - bpp].toInt() and 255 else 0
-                val pred = when (ft) { 0 -> 0; 1 -> a; 2 -> up; 3 -> (a + up) / 2; else -> paeth(a, up, c) }
-                row[i] = ((row[i].toInt() and 255) + pred).toByte()
+        try {
+            val bpp = channels * 2
+            val rowSize = Math.multiplyExact(w, bpp)
+            var previous = ByteArray(rowSize)
+            var row = ByteArray(rowSize)
+            val count = Math.multiplyExact(w, h)
+            val r = FloatArray(count); val g = FloatArray(count); val b = FloatArray(count)
+            for (y in 0 until h) {
+                if ((y and 63) == 0) checkCancellation()
+                val ft = inflated.read()
+                if (ft !in 0..4) throw IOException("PNG: filtro ou dados inválidos.")
+                DataInputStream(inflated).readFully(row)
+                for (i in row.indices) {
+                    val a = if (i >= bpp) row[i - bpp].toInt() and 255 else 0
+                    val up = previous[i].toInt() and 255
+                    val c = if (i >= bpp) previous[i - bpp].toInt() and 255 else 0
+                    val pred = when (ft) { 0 -> 0; 1 -> a; 2 -> up; 3 -> (a + up) / 2; else -> paeth(a, up, c) }
+                    row[i] = ((row[i].toInt() and 255) + pred).toByte()
+                }
+                fun sample(i: Int) = ((row[i].toInt() and 255) shl 8) or (row[i + 1].toInt() and 255)
+                for (x in 0 until w) {
+                    val pos = x * bpp; val idx = y * w + x
+                    if ((color == 4 || color == 6) && sample(pos + bpp - 2) != 65535)
+                        throw IOException("PNG 16-bit transparente não suportado neste fluxo RGB.")
+                    val rv = sample(pos) / 65535f
+                    r[idx] = rv
+                    g[idx] = if (color == 0 || color == 4) rv else sample(pos + 2) / 65535f
+                    b[idx] = if (color == 0 || color == 4) rv else sample(pos + 4) / 65535f
+                }
+                val tmp = previous; previous = row; row = tmp
             }
-            fun sample(i: Int) = ((row[i].toInt() and 255) shl 8) or (row[i + 1].toInt() and 255)
-            for (x in 0 until w) {
-                val pos = x * bpp; val idx = y * w + x
-                if ((color == 4 || color == 6) && sample(pos + bpp - 2) != 65535)
-                    throw IOException("PNG 16-bit transparente não suportado neste fluxo RGB.")
-                val rv = sample(pos) / 65535f
-                r[idx] = rv
-                g[idx] = if (color == 0 || color == 4) rv else sample(pos + 2) / 65535f
-                b[idx] = if (color == 0 || color == 4) rv else sample(pos + 4) / 65535f
-            }
-            val tmp = previous; previous = row; row = tmp
+            if (inflated.read() != -1) throw IOException("PNG: dados de pixels excedentes.")
+            idat.finish()
+            return Decoded(w, h, r, g, b)
+        } finally {
+            inflated.close()
         }
-        if (inflated.read() != -1) throw IOException("PNG: dados de pixels excedentes.")
-        idat.finish()
-        return Decoded(w, h, r, g, b)
     }
 
     private fun paeth(a: Int, b: Int, c: Int): Int {
